@@ -1,0 +1,328 @@
+// smithy.cbor: RFC 8949 Appendix A's examples decoded (as `diag` prints them), malformed input
+// refused, and the Writer's encoding of a map.
+
+import core.sys
+import std.encoding
+import smithy.cbor
+
+fn hex(s: str) -> List[u8] { encoding.unhex(sys.lit(s)).unwrap() }
+
+fn diag(d: cbor.Doc, id: u32) -> String {
+    let k = cbor.kind(d, id)
+    let n = d.nodes[id as usize].copy()
+    if k == cbor.UINT { let v = n.n; return "{v}" }
+    if k == cbor.NEGINT { let v = n.n; return "neg({v})" }
+    if k == cbor.FLOAT {
+        let b = if n.f != n.f { 9221120237041090560 as u64 } else { n.f.to_bits() }
+        let h = encoding.hex(List[((b >> 56) & 255) as u8, ((b >> 48) & 255) as u8, ((b >> 40) & 255) as u8, ((b >> 32) & 255) as u8, ((b >> 24) & 255) as u8, ((b >> 16) & 255) as u8, ((b >> 8) & 255) as u8, (b & 255) as u8])
+        return "f({h})"
+    }
+    if k == cbor.BYTES { let h = encoding.hex(n.data.copy()); return "h'{h}'" }
+    if k == cbor.TEXT { let mut t = String.from("\"")
+        t.append(String.from_bytes(n.data.copy()).unwrap())
+        t.push_str("\"")
+        return t }
+    if k == cbor.FALSE { return String.from("false") }
+    if k == cbor.TRUE { return String.from("true") }
+    if k == cbor.NULL { return String.from("null") }
+    if k == cbor.UNDEFINED { return String.from("undefined") }
+    if k == cbor.TAG { let t = n.n; let x = diag(d, n.kids[0]); return "{t}({x})" }
+    let mut s = String.from(if k == cbor.ARRAY { "[" } else { "{{" })
+    for i in 0..n.kids.len() {
+        if i > 0 { s.push_str(if k == cbor.MAP && i % 2 == 1 { ":" } else { "," }) }
+        s.append(diag(d, n.kids[i]))
+    }
+    s.push_str(if k == cbor.ARRAY { "]" } else { "}}" })
+    s
+}
+
+fn main() uses io {
+    match cbor.parse(hex("00")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("01")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("0a")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("17")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("1818")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("1819")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("1864")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("1903e8")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("1a000f4240")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("1b000000e8d4a51000")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("1bffffffffffffffff")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("3bffffffffffffffff")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("20")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("29")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("3863")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("3903e7")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f90000")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f98000")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f93c00")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("fb3ff199999999999a")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f93e00")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f97bff")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("fa47c35000")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("fa7f7fffff")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("fb7e37e43c8800759c")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f90001")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f90400")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f9c400")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("fbc010666666666666")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f97c00")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f97e00")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f9fc00")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("fa7f800000")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("fbfff0000000000000")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f4")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f5")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f6")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("f7")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("c074323031332d30332d32315432303a30343a30305a")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("c11a514b67b0")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("c1fb41d452d9ec200000")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("40")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("4401020304")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("60")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("6161")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("6449455446")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("62225c")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("62c3bc")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("63e6b0b4")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("80")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("83010203")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("8301820203820405")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("a0")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("a201020304")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("a26161016162820203")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("826161a161626163")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("5f42010243030405ff")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("7f657374726561646d696e67ff")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("9fff")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("9f018202039f0405ffff")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("bf61610161629f0203ffff")) {
+        Ok(d) => { let s = diag(d, d.root); print("{s}") }
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("1a0102")) {
+        Ok(_) => print("parsed")
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("5affffffff00")) {
+        Ok(_) => print("parsed")
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("62c328")) {
+        Ok(_) => print("parsed")
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("0000")) {
+        Ok(_) => print("parsed")
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f")) {
+        Ok(_) => print("parsed")
+        Err(e) => print("error: {e}")
+    }
+    match cbor.parse(hex("1c")) {
+        Ok(_) => print("parsed")
+        Err(e) => print("error: {e}")
+    }
+    let mut w = cbor.writer()
+    w.begin_map(3)
+    w.text(sys.lit("a"))
+    w.int(1000000)
+    w.text(sys.lit("b"))
+    w.int(-1000)
+    w.text(sys.lit("c"))
+    w.begin_array_open()
+    w.bool(true)
+    w.nil()
+    w.float(1.1)
+    w.blob(hex("01020304"))
+    w.end()
+    let h = encoding.hex(w.out.copy())
+    print("{h}")
+    let back = cbor.parse(w.out.copy()).unwrap()
+    // the same value: an indefinite map, keys in another order, a definite array
+    let other = cbor.parse(hex("bf616384f5f6fb3ff199999999999a440102030461611a000f424061623903e7ff")).unwrap()
+    let same = cbor.same(back, back.root, other, other.root)
+    print("{same}")
+}

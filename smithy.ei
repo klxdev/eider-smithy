@@ -5,7 +5,7 @@
 //! - `smithy.prelude`: Smithy's prelude
 //! - `smithy.client`: the types generated clients are written against, and error parsing
 //! - `smithy.rules`: the endpoint rules engine
-//! - `smithy.xml`, `smithy.codec`: the wire formats the protocols share
+//! - `smithy.xml`, `smithy.cbor`, `smithy.codec`: the wire formats the protocols share
 
 /// The library's version.
 pub const VERSION: str = "0.10.0"

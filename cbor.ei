@@ -1,0 +1,389 @@
+//! smithy.cbor: CBOR (RFC 8949), the encoding of Smithy's rpcv2Cbor protocol.
+//!
+//! `parse` reads a CBOR item into a `Doc`, an arena of nodes like json.Doc: integers (to 64
+//! bits, either sign), byte and text strings (definite or indefinite length), arrays, maps,
+//! tags, `true`/`false`/`null`/`undefined`, and half, single and double floats (all read as
+//! f64). Nesting is limited (`MAX_DEPTH`) and lengths are checked against the input, so a
+//! hostile body can't make it allocate past its own size or recurse without end.
+//!
+//! `Writer` writes items with definite lengths when given them (`begin_array(n)`, `begin_map(n)`)
+//! or indefinite ones (`begin_array_open`, `begin_map_open`, closed by `end`), which rpcv2Cbor
+//! allows; floats are written as doubles.
+//!
+//! The float conversions use `f64.to_bits`/`f64.from_bits`, which are core's byte copies, not
+//! libm (so static builds are fine: eider-lang#284 is about libm).
+
+import core.sys
+import std.bytes
+import std.math
+
+/// Node kinds.
+pub const UINT: u8 = 0
+pub const NEGINT: u8 = 1
+pub const BYTES: u8 = 2
+pub const TEXT: u8 = 3
+pub const ARRAY: u8 = 4
+pub const MAP: u8 = 5
+pub const TAG: u8 = 6
+pub const FALSE: u8 = 7
+pub const TRUE: u8 = 8
+pub const NULL: u8 = 9
+pub const UNDEFINED: u8 = 10
+pub const FLOAT: u8 = 11
+
+/// How deep arrays, maps and tags may nest.
+pub const MAX_DEPTH: usize = 256
+
+/// One item. `n`: an integer's magnitude (UINT: the value; NEGINT: -1 - n), a tag's number;
+/// `f`: a float; `data`: a string's bytes; `kids`: an array's items, a map's keys and values
+/// alternating, a tag's one item.
+pub type Node = { kind: u8, n: u64, f: f64, data: List[u8], kids: List[u32] }
+
+/// A parsed item: `nodes[root]` is the top one.
+pub type Doc = { nodes: List[Node], root: u32 }
+
+type P = { src: List[u8], i: usize, nodes: List[Node] }
+
+/// Reads one CBOR item, which must be all of `src`.
+pub fn parse(src: List[u8]) -> Result[Doc, String] {
+    let mut p = P(src, 0, List.new())
+    let root = item(inout p, 0)?
+    if p.i != p.src.len() { return Err(String.from("cbor: bytes after the item")) }
+    Ok(Doc(p.nodes, root))
+}
+
+fn add(inout p: P, n: Node) -> u32 {
+    p.nodes.push(n)
+    (p.nodes.len() - 1) as u32
+}
+
+fn node(kind: u8) -> Node { Node(kind, 0, 0.0, List.new(), List.new()) }
+
+fn byte(inout p: P) -> Result[u8, String] {
+    if p.i >= p.src.len() { return Err(String.from("cbor: truncated")) }
+    let b = p.src[p.i]
+    p.i += 1
+    Ok(b)
+}
+
+/// The argument of an initial byte with additional info `ai`.
+fn arg(inout p: P, ai: u8) -> Result[u64, String] {
+    if ai < 24 { return Ok(ai as u64) }
+    let len: usize = if ai == 24 { 1 } else if ai == 25 { 2 } else if ai == 26 { 4 } else if ai == 27 { 8 } else { 0 }
+    if len == 0 { return Err(String.from("cbor: bad additional information")) }
+    let mut v: u64 = 0
+    for _ in 0..len {
+        let b = byte(inout p)?
+        v = (v << 8) | (b as u64)
+    }
+    Ok(v)
+}
+
+/// A length that the rest of the input could hold (each element takes at least a byte).
+fn fits(p: P, n: u64) -> bool { n <= (p.src.len() - p.i) as u64 }
+
+fn item(inout p: P, depth: usize) -> Result[u32, String] {
+    if depth > MAX_DEPTH { return Err(String.from("cbor: nested too deep")) }
+    let ib = byte(inout p)?
+    let major = ib >> 5
+    let ai = ib & 31
+    if major == 0 || major == 1 {
+        let mut n = node(if major == 0 { UINT } else { NEGINT })
+        n.n = arg(inout p, ai)?
+        return Ok(add(inout p, n))
+    }
+    if major == 2 || major == 3 {
+        let mut n = node(if major == 2 { BYTES } else { TEXT })
+        if ai == 31 {
+            // indefinite: definite chunks of the same major type, then a break
+            while true {
+                let c = byte(inout p)?
+                if c == 0xFF { break }
+                if (c >> 5) != major || (c & 31) == 31 { return Err(String.from("cbor: bad string chunk")) }
+                let len = arg(inout p, c & 31)?
+                if !fits(p, len) { return Err(String.from("cbor: truncated")) }
+                let end = p.i + (len as usize)
+                bytes.append(inout n.data, bytes.slice(p.src, p.i, end))
+                p.i = end
+            }
+        } else {
+            let len = arg(inout p, ai)?
+            if !fits(p, len) { return Err(String.from("cbor: truncated")) }
+            let end = p.i + (len as usize)
+            n.data = bytes.slice(p.src, p.i, end)
+            p.i = end
+        }
+        if major == 3 && String.from_bytes(n.data.copy()).is_err() { return Err(String.from("cbor: text is not UTF-8")) }
+        return Ok(add(inout p, n))
+    }
+    if major == 4 || major == 5 {
+        let mut n = node(if major == 4 { ARRAY } else { MAP })
+        let per: u64 = if major == 4 { 1 } else { 2 }
+        if ai == 31 {
+            while true {
+                if p.i < p.src.len() && p.src[p.i] == 0xFF {
+                    p.i += 1
+                    break
+                }
+                for _ in 0..per {
+                    let k = item(inout p, depth + 1)?
+                    n.kids.push(k)
+                }
+            }
+        } else {
+            let count = arg(inout p, ai)?
+            if !fits(p, count * per) { return Err(String.from("cbor: truncated")) }
+            for _ in 0..(count * per) {
+                let k = item(inout p, depth + 1)?
+                n.kids.push(k)
+            }
+        }
+        return Ok(add(inout p, n))
+    }
+    if major == 6 {
+        let mut n = node(TAG)
+        n.n = arg(inout p, ai)?
+        let k = item(inout p, depth + 1)?
+        n.kids.push(k)
+        return Ok(add(inout p, n))
+    }
+    // major 7: simple values and floats
+    if ai == 20 { return Ok(add(inout p, node(FALSE))) }
+    if ai == 21 { return Ok(add(inout p, node(TRUE))) }
+    if ai == 22 { return Ok(add(inout p, node(NULL))) }
+    if ai == 23 { return Ok(add(inout p, node(UNDEFINED))) }
+    if ai == 25 || ai == 26 || ai == 27 {
+        let bits = arg(inout p, ai)?
+        let mut n = node(FLOAT)
+        n.f = if ai == 25 { half(bits) } else if ai == 26 { (f32.from_bits(bits as u32)) as f64 } else { f64.from_bits(bits) }
+        return Ok(add(inout p, n))
+    }
+    Err(String.from("cbor: unsupported simple value"))
+}
+
+/// A half-precision float's value.
+fn half(h: u64) -> f64 {
+    let sign: u64 = (h >> 15) & 1
+    let e: u64 = (h >> 10) & 31
+    let m: u64 = h & 1023
+    // as a double: re-bias the exponent (15 -> 1023), widen the mantissa (10 -> 52 bits)
+    let bits: u64 = if e == 0 {
+        if m == 0 { sign << 63 } else {
+            // subnormal: m * 2^-24, normalised
+            let mut mm = m
+            let mut ee: u64 = 1023 - 14
+            while (mm & 1024) == 0 {
+                mm = mm << 1
+                ee -= 1
+            }
+            (sign << 63) | (ee << 52) | ((mm & 1023) << 42)
+        }
+    } else if e == 31 {
+        (sign << 63) | (2047 << 52) | (m << 42)
+    } else {
+        (sign << 63) | ((e + 1023 - 15) << 52) | (m << 42)
+    }
+    f64.from_bits(bits)
+}
+
+// ------------------------------------------------------------------ reading a Doc
+
+pub fn kind(d: Doc, id: u32) -> u8 { d.nodes[id as usize].kind }
+
+/// The item under a tag (itself when it isn't one).
+pub fn untag(d: Doc, id: u32) -> u32 {
+    let mut x = id
+    while d.nodes[x as usize].kind == TAG { x = d.nodes[x as usize].kids[0] }
+    x
+}
+
+/// A tag's number, if `id` is a tag.
+pub fn tag_of(d: Doc, id: u32) -> Option[u64] {
+    if d.nodes[id as usize].kind == TAG { Some(d.nodes[id as usize].n) } else { None }
+}
+
+/// An array's length, or a map's number of entries.
+pub fn len(d: Doc, id: u32) -> usize {
+    let n = d.nodes[id as usize].copy()
+    if n.kind == MAP { n.kids.len() / 2 } else { n.kids.len() }
+}
+
+pub fn at(d: Doc, id: u32, i: usize) -> u32 { d.nodes[id as usize].kids[i] }
+
+pub fn key_at(d: Doc, id: u32, i: usize) -> u32 { d.nodes[id as usize].kids[2 * i] }
+
+pub fn val_at(d: Doc, id: u32, i: usize) -> u32 { d.nodes[id as usize].kids[2 * i + 1] }
+
+/// The value of a map's text key `k`.
+pub fn get(d: Doc, id: u32, k: str) -> Option[u32] {
+    let n = d.nodes[id as usize].copy()
+    if n.kind != MAP { return None }
+    let want = sys.lit(k)
+    let mut i: usize = 0
+    while i + 1 < n.kids.len() {
+        let kn = d.nodes[n.kids[i] as usize].copy()
+        if kn.kind == TEXT && bytes.eq(kn.data, want.copy()) { return Some(n.kids[i + 1]) }
+        i += 2
+    }
+    None
+}
+
+/// A text or byte string's bytes (empty otherwise).
+pub fn data(d: Doc, id: u32) -> List[u8] { d.nodes[untag(d, id) as usize].data.copy() }
+
+pub fn text(d: Doc, id: u32) -> String { String.from_bytes(data(d, id)).unwrap_or(String.from("")) }
+
+pub fn is_null(d: Doc, id: u32) -> bool {
+    let k = kind(d, id)
+    k == NULL || k == UNDEFINED
+}
+
+pub fn as_bool(d: Doc, id: u32) -> bool { kind(d, id) == TRUE }
+
+/// An integer item's value (a float's, truncated; saturating outside i64).
+pub fn as_i64(d: Doc, id: u32) -> i64 {
+    let n = d.nodes[untag(d, id) as usize].copy()
+    if n.kind == UINT { return if n.n > 9223372036854775807 { 9223372036854775807 } else { n.n as i64 } }
+    if n.kind == NEGINT { return if n.n > 9223372036854775807 { -9223372036854775807 - 1 } else { -1 - (n.n as i64) } }
+    if n.kind == FLOAT {
+        if n.f != n.f { return 0 }
+        if n.f >= 9223372036854775807.0 { return 9223372036854775807 }
+        if n.f <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
+        return n.f as i64
+    }
+    0
+}
+
+/// A number item's value as f64.
+pub fn as_f64(d: Doc, id: u32) -> f64 {
+    let n = d.nodes[untag(d, id) as usize].copy()
+    if n.kind == FLOAT { return n.f }
+    if n.kind == UINT { return n.n as f64 }
+    if n.kind == NEGINT { return -1.0 - (n.n as f64) }
+    0.0
+}
+
+// ------------------------------------------------------------------ writing
+
+pub type Writer = { out: List[u8], open: List[bool] }
+
+pub fn writer() -> Writer { Writer(List.new(), List.new()) }
+
+fn head(inout w: Writer, major: u8, v: u64) {
+    let m = major << 5
+    if v < 24 {
+        w.out.push(m | (v as u8))
+    } else if v < 256 {
+        w.out.push(m | 24)
+        w.out.push(v as u8)
+    } else if v < 65536 {
+        w.out.push(m | 25)
+        for i in 0..2 { w.out.push(((v >> ((1 - i) as u64 * 8)) & 0xFF) as u8) }
+    } else if v < 4294967296 {
+        w.out.push(m | 26)
+        for i in 0..4 { w.out.push(((v >> ((3 - i) as u64 * 8)) & 0xFF) as u8) }
+    } else {
+        w.out.push(m | 27)
+        for i in 0..8 { w.out.push(((v >> ((7 - i) as u64 * 8)) & 0xFF) as u8) }
+    }
+}
+
+impl Writer {
+    fn int(inout self, v: i64) {
+        if v >= 0 { head(inout self, 0, v as u64) } else { head(inout self, 1, ((-1 - v) as u64)) }
+    }
+
+    fn uint(inout self, v: u64) { head(inout self, 0, v) }
+
+    fn float(inout self, v: f64) {
+        self.out.push(0xFB)
+        let b = v.to_bits()
+        for i in 0..8 { self.out.push(((b >> ((7 - i) as u64 * 8)) & 0xFF) as u8) }
+    }
+
+    fn bool(inout self, v: bool) { self.out.push(if v { 0xF5 } else { 0xF4 }) }
+
+    fn nil(inout self) { self.out.push(0xF6) }
+
+    fn text(inout self, s: List[u8]) {
+        head(inout self, 3, s.len() as u64)
+        bytes.append(inout self.out, s)
+    }
+
+    fn blob(inout self, s: List[u8]) {
+        head(inout self, 2, s.len() as u64)
+        bytes.append(inout self.out, s)
+    }
+
+    fn tag(inout self, t: u64) { head(inout self, 6, t) }
+
+    /// An array of `n` items (write them next).
+    fn begin_array(inout self, n: usize) { head(inout self, 4, n as u64) }
+
+    /// A map of `n` entries (write each key, then its value).
+    fn begin_map(inout self, n: usize) { head(inout self, 5, n as u64) }
+
+    /// An array whose length isn't known yet: close it with `end`.
+    fn begin_array_open(inout self) {
+        self.out.push(0x9F)
+        self.open.push(true)
+    }
+
+    /// A map whose size isn't known yet: close it with `end`.
+    fn begin_map_open(inout self) {
+        self.out.push(0xBF)
+        self.open.push(true)
+    }
+
+    fn end(inout self) {
+        let _ = self.open.pop()
+        self.out.push(0xFF)
+    }
+}
+
+/// An epoch-seconds timestamp as rpcv2Cbor writes it: tag 1, then a double.
+pub fn timestamp_secs(inout w: Writer, secs: f64) {
+    w.tag(1)
+    w.float(secs)
+}
+
+/// Whether two items are the same value (map entries in any order; floats by value, NaN
+/// equal to NaN; definite and indefinite lengths alike).
+pub fn same(a: Doc, x: u32, b: Doc, y: u32) -> bool {
+    let p = a.nodes[x as usize].copy()
+    let q = b.nodes[y as usize].copy()
+    if p.kind == FLOAT || q.kind == FLOAT {
+        if p.kind == FLOAT && q.kind == FLOAT { return (p.f != p.f && q.f != q.f) || p.f == q.f }
+        return as_f64(a, x) == as_f64(b, y) && (p.kind == FLOAT || p.kind == UINT || p.kind == NEGINT) && (q.kind == FLOAT || q.kind == UINT || q.kind == NEGINT)
+    }
+    if p.kind != q.kind { return false }
+    if p.kind == UINT || p.kind == NEGINT { return p.n == q.n }
+    if p.kind == BYTES || p.kind == TEXT { return bytes.eq(p.data, q.data) }
+    if p.kind == TAG { return p.n == q.n && same(a, p.kids[0], b, q.kids[0]) }
+    if p.kind == ARRAY {
+        if p.kids.len() != q.kids.len() { return false }
+        for i in 0..p.kids.len() {
+            if !same(a, p.kids[i], b, q.kids[i]) { return false }
+        }
+        return true
+    }
+    if p.kind == MAP {
+        if p.kids.len() != q.kids.len() { return false }
+        let mut i: usize = 0
+        while i < p.kids.len() {
+            let mut hit = false
+            let mut j: usize = 0
+            while j < q.kids.len() {
+                if same(a, p.kids[i], b, q.kids[j]) && same(a, p.kids[i + 1], b, q.kids[j + 1]) {
+                    hit = true
+                    break
+                }
+                j += 2
+            }
+            if !hit { return false }
+            i += 2
+        }
+        return true
+    }
+    true
+}

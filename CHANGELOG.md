@@ -13,3 +13,6 @@ Needs Eider 0.10.3 or newer (`smithy.rules` uses `std.regex`).
 - `smithy.idl`, `smithy.model`, `smithy.prelude`: read Smithy models from the IDL (2.0 and
   2.1) and the JSON AST, assemble them (mixins, `apply`, elided members) and flatten them;
   checked against Smithy's 95 IDL conformance fixtures (#2).
+- `smithy.cbor`: CBOR reader and writer for rpcv2Cbor (#4).
+- `smithy.client.Request`: `host_prefix` and `compress`; `smithy.codec`: `md5_b64`,
+  `header_list_plain`, `split_http_dates`, `by_key` (#5).
