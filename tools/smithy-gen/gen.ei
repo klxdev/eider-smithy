@@ -1311,7 +1311,7 @@ fn emit_query(g: Gen, inout o: String) {
             ws(inout o, "fn qs_{fname}(inout f: List[(String, String)], prefix: String, v: Map[String, {vt}], flat: bool) {{")
             w(inout o, r#"    let base = if flat { prefix.copy() } else { codec.key(prefix.copy(), "entry") }"#)
             w(inout o, "    let mut i: usize = 1")
-            w(inout o, r#"    for (k, x) in v.entries() {"#)
+            w(inout o, r#"    for (k, x) in codec.by_key(v.entries()) {"#)
             w(inout o, "        let e = codec.index(base.copy(), i)")
             ws(inout o, "        f.push((codec.key(e.copy(), {ei_str(kn)}), k.copy()))")
             qs_value(g, inout o, "codec.key(e.copy(), {ei_str(vn)})", s("x"), val.target.copy(), val.traits.copy(), 2)
@@ -1365,7 +1365,7 @@ fn emit_xml_de(g: Gen, inout o: String) {
             ws(inout o, "fn xd_{name}(d: xml.Doc, id: u32) -> {name} {{")
             let mut full: List[String] = List.new()
             for mem in members(g, sid.copy()) {
-                if rest_bound(g, mem.copy()) {
+                if rest_bound_out(g, mem.copy()) {
                     full.push(zero_field(g, sid.copy(), mem.copy()))
                 } else {
                     full.push(xd_member(g, sid.copy(), mem.copy()))
@@ -1413,7 +1413,14 @@ fn emit_xml_de(g: Gen, inout o: String) {
             w(inout o, r#"    }"#)
             w(inout o, r#"    for n in items {"#)
             if is_coll(g, mem.target.copy()) {
-                ws(inout o, "        out.push(xd_{coll_fn(mem.target.copy())}(d, n, {mname}, false))")
+                // the item is itself the inner collection's element: read its items as flat
+                let inner = mem.target.copy()
+                let iname = if is(kind(g, inner.copy()), "list") {
+                    ei_str(trait_name_or(g, part(g, inner.copy(), "member").traits, "smithy.api#xmlName", "member"))
+                } else {
+                    ei_str(s("entry"))
+                }
+                ws(inout o, "        out.push(xd_{coll_fn(inner)}(d, n, {iname}, true))")
             } else {
                 ws(inout o, "        out.push({xd_n(g, mem.target.copy())})")
             }
@@ -1452,32 +1459,92 @@ fn emit_xml_de(g: Gen, inout o: String) {
     }
 }
 
+/// (attribute, uri) for a `@xmlNamespace` in `traits`, else None.
+fn ns_of(g: Gen, traits: List[model.Trait]) -> Option[(String, String)] {
+    let d = g.m.doc
+    let ns = match model.trait_of(traits, "smithy.api#xmlNamespace") {
+        Some(v) => v
+        None => return None
+    }
+    if !truthy(d, ns) { return None }
+    let uri = field_str(d, ns, "uri").unwrap_or(String.from(""))
+    match json.field(d, ns, "prefix") {
+        Some(p) => {
+            if truthy(d, p) {
+                let mut a = s("xmlns:")
+                a.append(str_node(d, p).unwrap_or(String.from("")))
+                return Some((a, uri))
+            }
+        }
+        None => {}
+    }
+    Some((s("xmlns"), uri))
+}
+
+/// The service's `@xmlNamespace` uri as an `xmlns` attribute, when it has a non-empty one.
+fn svc_ns(g: Gen) -> Option[(String, String)] {
+    match g.xmlns {
+        Some(u) => if u.is_empty() { None } else { Some((s("xmlns"), u.copy())) }
+        None => None
+    }
+}
+
 fn xs_value(g: Gen, inout o: String, name_expr: String, expr: String, sid: String, mtraits: List[model.Trait], ind: i32) {
     let k = kind(g, sid.copy())
     let p = pad(ind)
-    let leaf = "{p}xml.leaf(inout xw, sys.lit({name_expr}), "
-    if is_strish(k.copy()) {
-        ws(inout o, "{leaf}{expr}.bytes())")
-    } else if is(k.copy(), "boolean") {
-        ws(inout o, "{leaf}codec.bool_text({expr}).bytes())")
-    } else if is_int(k.copy()) {
-        ws(inout o, "{leaf}codec.int_text({expr} as i64).bytes())")
-    } else if is(k.copy(), "long") {
-        ws(inout o, "{leaf}codec.int_text({expr}).bytes())")
-    } else if is_float(k.copy()) {
-        ws(inout o, "{leaf}codec.f64_text({expr}).bytes())")
-    } else if is(k.copy(), "blob") {
-        ws(inout o, "{leaf}codec.blob_text({expr}.copy()).bytes())")
-    } else if is(k.copy(), "timestamp") {
-        let tf = ts_format(g, mtraits, sid, "date-time")
-        ws(inout o, "{leaf}codec.ts_text({expr}, {tf}).bytes())")
-    } else if is_coll(g, sid.copy()) {
-        ws(inout o, "{p}xs_{coll_fn(sid)}(inout xw, {name_expr}, {expr}, {flat_of(mtraits)})")
-    } else {
+    let ns = ns_of(g, mtraits.copy())
+    if is_coll(g, sid.copy()) {
+        let (nsk, nsv) = match ns {
+            Some(x) => x
+            None => (s(""), s(""))
+        }
+        ws(inout o, "{p}xs_{coll_fn(sid)}(inout xw, {name_expr}, {expr}, {flat_of(mtraits)}, {ei_str(nsk)}, {ei_str(nsv)})")
+        return
+    }
+    if is_aggr(k.copy()) {
         ws(inout o, "{p}xml.start(inout xw, sys.lit({name_expr}))")
+        match ns {
+            Some((a, u)) => ws(inout o, "{p}xml.attr_put(inout xw, sys.lit({ei_str(a)}), sys.lit({ei_str(u)}))")
+            None => {}
+        }
         ws(inout o, "{p}xs_{type_name(g, sid)}(inout xw, {expr})")
         ws(inout o, "{p}xml.end(inout xw)")
+        return
     }
+    let mut val = String.from("")
+    if is_strish(k.copy()) {
+        val = "{expr}.bytes()"
+    } else if is(k.copy(), "boolean") {
+        val = "codec.bool_text({expr}).bytes()"
+    } else if is_int(k.copy()) {
+        val = "codec.int_text({expr} as i64).bytes()"
+    } else if is(k.copy(), "long") {
+        val = "codec.int_text({expr}).bytes()"
+    } else if is_float(k.copy()) {
+        val = "codec.f64_text({expr}).bytes()"
+    } else if is(k.copy(), "blob") {
+        val = "codec.blob_text({expr}.copy()).bytes()"
+    } else {
+        let tf = ts_format(g, mtraits, sid, "date-time")
+        val = "codec.ts_text({expr}, {tf}).bytes()"
+    }
+    match ns {
+        Some((a, u)) => {
+            // the same text, in an element that carries the namespace
+            ws(inout o, "{p}xml.start(inout xw, sys.lit({name_expr}))")
+            ws(inout o, "{p}xml.attr_put(inout xw, sys.lit({ei_str(a)}), sys.lit({ei_str(u)}))")
+            ws(inout o, "{p}xml.text_put(inout xw, {val})")
+            ws(inout o, "{p}xml.end(inout xw)")
+        }
+        None => ws(inout o, "{p}xml.leaf(inout xw, sys.lit({name_expr}), {val})")
+    }
+}
+
+fn xs_open(inout o: String) {
+    w(inout o, r#"    if !flat {"#)
+    w(inout o, r#"        xml.start(inout xw, sys.lit(name))"#)
+    w(inout o, r#"        if nsk != "" { xml.attr_put(inout xw, sys.lit(nsk), sys.lit(nsv)) }"#)
+    w(inout o, r#"    }"#)
 }
 
 fn emit_xml_ser(g: Gen, inout o: String) {
@@ -1558,8 +1625,8 @@ fn emit_xml_ser(g: Gen, inout o: String) {
             let mem = part(g, sid.copy(), "member")
             let et = ety(g, mem.target.copy())
             let mname = trait_name_or(g, mem.traits.copy(), "smithy.api#xmlName", "member")
-            ws(inout o, "fn xs_{fname}(inout xw: xml.Writer, name: str, v: List[{et}], flat: bool) {{")
-            w(inout o, r#"    if !flat { xml.start(inout xw, sys.lit(name)) }"#)
+            ws(inout o, "fn xs_{fname}(inout xw: xml.Writer, name: str, v: List[{et}], flat: bool, nsk: str, nsv: str) {{")
+            xs_open(inout o)
             w(inout o, r#"    for y in v {"#)
             w(inout o, r#"        if flat {"#)
             xs_value(g, inout o, s("name"), s("y"), mem.target.copy(), mem.traits.copy(), 3)
@@ -1576,11 +1643,16 @@ fn emit_xml_ser(g: Gen, inout o: String) {
             let vt = ety(g, val.target.copy())
             let kn = ei_str(trait_name_or(g, part(g, sid.copy(), "key").traits, "smithy.api#xmlName", "key"))
             let vn = ei_str(trait_name_or(g, val.traits.copy(), "smithy.api#xmlName", "value"))
-            ws(inout o, "fn xs_{fname}(inout xw: xml.Writer, name: str, v: Map[String, {vt}], flat: bool) {{")
-            w(inout o, r#"    if !flat { xml.start(inout xw, sys.lit(name)) }"#)
-            w(inout o, r#"    for (k, y) in v.entries() {"#)
+            ws(inout o, "fn xs_{fname}(inout xw: xml.Writer, name: str, v: Map[String, {vt}], flat: bool, nsk: str, nsv: str) {{")
+            xs_open(inout o)
+            w(inout o, r#"    for (k, y) in codec.by_key(v.entries()) {"#)
             w(inout o, r#"        xml.start(inout xw, sys.lit(if flat { name } else { "entry" }))"#)
-            ws(inout o, "        xml.leaf(inout xw, sys.lit({kn}), k.bytes())")
+            let key = part(g, sid.copy(), "key")
+            if ns_of(g, key.traits.copy()).is_some() {
+                xs_value(g, inout o, kn.copy(), s("k"), key.target.copy(), key.traits.copy(), 2)
+            } else {
+                ws(inout o, "        xml.leaf(inout xw, sys.lit({kn}), k.bytes())")
+            }
             xs_value(g, inout o, vn, s("y"), val.target.copy(), val.traits.copy(), 2)
             w(inout o, "        xml.end(inout xw)")
             w(inout o, r#"    }"#)
@@ -1594,6 +1666,16 @@ fn emit_xml_ser(g: Gen, inout o: String) {
 // ------------------------------------------------------------------ REST bindings
 
 fn rest(g: Gen) -> bool { is(g.opts.proto.copy(), "RestJson1") || is(g.opts.proto.copy(), "RestXml") }
+
+/// Whether a member is bound to the HTTP message rather than the body; in an output, labels
+/// and query bindings mean nothing (the member is in the body).
+fn rest_bound_out(g: Gen, mem: model.Member) -> bool {
+    if !rest(g) { return false }
+    for t in ["smithy.api#httpHeader", "smithy.api#httpPrefixHeaders", "smithy.api#httpPayload", "smithy.api#httpResponseCode"] {
+        if has(mem.traits.copy(), t) { return true }
+    }
+    false
+}
 
 fn rest_bound(g: Gen, mem: model.Member) -> bool {
     if !rest(g) { return false }
@@ -1615,8 +1697,28 @@ fn text_of(g: Gen, expr: String, sid: String, mtraits: List[model.Trait], defaul
     "codec.ts_text({expr}, {ts_format(g, mtraits, sid, default_ts)})"
 }
 
-fn from_text(g: Gen, expr: String, sid: String) -> String {
+fn media_string(g: Gen, sid: String) -> bool {
+    is(kind(g, sid.copy()), "string") && has(shape_traits(g, sid), "smithy.api#mediaType")
+}
+
+/// A header's value: text_of, but a string with a media type is base64.
+fn header_text(g: Gen, expr: String, sid: String, mtraits: List[model.Trait]) -> String {
+    if media_string(g, sid.copy()) { return "codec.blob_text({expr}.bytes())" }
+    text_of(g, expr, sid, mtraits, "http-date")
+}
+
+fn is_http_date_list(g: Gen, et: model.Member) -> bool {
+    is(kind(g, et.target.copy()), "timestamp") && is(ts_format(g, et.traits.copy(), et.target.copy(), "http-date"), "codec.HTTP_DATE")
+}
+
+/// Reads a header value (List[u8]) as the member's type; a list of anything but strings is
+/// read by an `hl_` function, which `hl` collects (emit_header_lists writes them).
+fn from_text(g: Gen, expr: String, sid: String, inout hl: List[(String, String)]) -> String {
     let k = kind(g, sid.copy())
+    if media_string(g, sid.copy()) {
+        // a string with a media type travels in a header as base64
+        return "String.from_bytes(codec.parse_blob({expr})).unwrap_or(String.from(\"\"))"
+    }
     if is_strish(k.copy()) { return "String.from_bytes({expr}).unwrap_or(String.from(\"\"))" }
     if is(k.copy(), "boolean") { return "bytes.eq({expr}, sys.lit(\"true\"))" }
     if is_int(k.copy()) { return "(codec.parse_i64({expr}) as i32)" }
@@ -1625,10 +1727,41 @@ fn from_text(g: Gen, expr: String, sid: String) -> String {
     if is(k.copy(), "blob") { return "codec.parse_blob({expr})" }
     if is(k.copy(), "timestamp") { return "codec.parse_ts({expr}).unwrap_or(time.unix(0))" }
     if is(k.copy(), "list") || is(k.copy(), "set") {
-        if is_str_enum(kind(g, part(g, sid, "member").target)) { return "codec.split_header({expr})" }
-        return s("List.new()")
+        if is_str_enum(kind(g, list_target(g, sid.copy()))) { return "codec.split_header({expr})" }
+        let name = "hl_{coll_fn(sid.copy())}"
+        let mut known = false
+        for (n, _) in hl {
+            if n == name { known = true }
+        }
+        if !known { hl.push((name.copy(), sid.copy())) }
+        return "{name}({expr})"
     }
     s("List.new()")
+}
+
+/// A reader per header list of numbers, booleans or timestamps (from_text).
+fn emit_header_lists(g: Gen, inout o: String, inout hl: List[(String, String)]) {
+    let mut done: Map[String, bool] = Map.new()
+    while done.len() < hl.len() {
+        let sorted = sort.sort_by(hl.copy(), |a: (String, String), b: (String, String)| -> Ordering a.0.compare(b.0))
+        for (name, sid) in sorted {
+            if done.contains(name.copy()) { continue }
+            done.insert(name.copy(), true)
+            let em = part(g, sid.copy(), "member")
+            let et = em.target.copy()
+            let ty = ety(g, et.copy())
+            let split = if is_http_date_list(g, em.copy()) { "codec.split_http_dates" } else { "codec.split_header" }
+            ws(inout o, "fn {name}(v: List[u8]) -> List[{ty}] {{")
+            ws(inout o, "    let mut out: List[{ty}] = List.new()")
+            ws(inout o, "    for s in {split}(v) {{")
+            let val = from_text(g, s("s.bytes()"), et, inout hl)
+            ws(inout o, "        out.push({val})")
+            w(inout o, r#"    }"#)
+            w(inout o, "    out")
+            w(inout o, r#"}"#)
+            blank(inout o)
+        }
+    }
 }
 
 /// `{label}` parts and the text between them (codegen.py's re.split(r"(\{[^}]+\})", path)).
@@ -1762,16 +1895,17 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
                     w(inout o, "        let mut items: List[String] = List.new()")
                     let tx = text_of(g, s("x"), et.target.copy(), et.traits.copy(), "http-date")
                     ws(inout o, "        for x in {fld} {{ items.push({tx}) }}")
-                    ws(inout o, "        req.header({hn}, codec.header_list(items))")
+                    let hl = if is_http_date_list(g, et.copy()) { "header_list_plain" } else { "header_list" }
+                    ws(inout o, "        req.header({hn}, codec.{hl}(items))")
                     w(inout o, r#"    }"#)
                 } else if mode == OPT {
                     ws(inout o, "    match {fld} {{")
-                    let tx = text_of(g, s("x"), t.copy(), tr.copy(), "http-date")
+                    let tx = header_text(g, s("x"), t.copy(), tr.copy())
                     ws(inout o, "        Some(x) => req.header({hn}, {tx}.bytes())")
                     w(inout o, r#"        None => {}"#)
                     w(inout o, r#"    }"#)
                 } else {
-                    let tx = text_of(g, fld.copy(), t.copy(), tr.copy(), "http-date")
+                    let tx = header_text(g, fld.copy(), t.copy(), tr.copy())
                     ws(inout o, "    req.header({hn}, {tx}.bytes())")
                 }
                 continue
@@ -1780,7 +1914,19 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
         }
         match trait_str(g, tr.copy(), "smithy.api#httpPrefixHeaders") {
             Some(pre) => {
+                let mut named: List[String] = List.new()
+                for x in mems {
+                    match trait_str(g, x.traits.copy(), "smithy.api#httpHeader") {
+                        Some(h) => named.push("http.eq_ci_s(k.bytes(), {ei_str(txt(lower(h.bytes())))})")
+                        None => {}
+                    }
+                }
                 ws(inout o, "    for (k, x) in {fld}.entries() {{")
+                if named.len() > 0 && pre.is_empty() {
+                    // a member bound to the header wins over the map's entry
+                    let cond = join(named, " || ")
+                    ws(inout o, "        if {cond} {{ continue }}")
+                }
                 ws(inout o, "        let mut hn = sys.lit({ei_str(pre)})")
                 w(inout o, "        bytes.append(inout hn, k.bytes())")
                 w(inout o, "        req.headers.push(http.Header(hn, x.bytes()))")
@@ -1840,11 +1986,15 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
             let p = pad(ind)
             if is(k.copy(), "blob") {
                 ws(inout o, "{p}req.body = {v}.copy()")
-                let ct = trait_name_or(g, shape_traits(g, t.copy()), "smithy.api#mediaType", "application/octet-stream")
-                ws(inout o, "{p}req.header(\"Content-Type\", sys.lit({ei_str(ct)}))")
+                let ct = ei_str(trait_name_or(g, shape_traits(g, t.copy()), "smithy.api#mediaType", "application/octet-stream"))
+                ws(inout o, "{p}if client.header_value(req, \"Content-Type\").is_none() {{ req.header(\"Content-Type\", sys.lit({ct})) }}")
             } else if is_str_enum(k.copy()) {
                 ws(inout o, "{p}req.body = {v}.bytes()")
-                ws(inout o, "{p}req.header(\"Content-Type\", sys.lit(\"text/plain\"))")
+                let ct = ei_str(trait_name_or(g, shape_traits(g, t.copy()), "smithy.api#mediaType", "text/plain"))
+                ws(inout o, "{p}if client.header_value(req, \"Content-Type\").is_none() {{ req.header(\"Content-Type\", sys.lit({ct})) }}")
+            } else if is(k.copy(), "document") {
+                ws(inout o, "{p}req.body = {v}.bytes()")
+                ws(inout o, "{p}req.header(\"Content-Type\", sys.lit(\"application/json\"))")
             } else if is_aggr(k.copy()) {
                 if is(g.opts.proto.copy(), "RestJson1") {
                     ws(inout o, "{p}let mut w = json.writer()")
@@ -1861,8 +2011,15 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
                     }
                     ws(inout o, "{p}let mut xw = xml.writer()")
                     ws(inout o, "{p}xml.start(inout xw, sys.lit({ei_str(root)}))")
-                    match g.xmlns {
-                        Some(ns) => ws(inout o, "{p}xml.attr_put(inout xw, sys.lit(\"xmlns\"), sys.lit({ei_str(ns.copy())}))")
+                    let ns = match ns_of(g, mem.traits.copy()) {
+                        Some(x) => Some(x)
+                        None => match ns_of(g, shape_traits(g, t.copy())) {
+                            Some(x) => Some(x)
+                            None => svc_ns(g)
+                        }
+                    }
+                    match ns {
+                        Some((a, u)) => ws(inout o, "{p}xml.attr_put(inout xw, sys.lit({ei_str(a)}), sys.lit({ei_str(u)}))")
                         None => {}
                     }
                     ws(inout o, "{p}xs_{type_name(g, t.copy())}(inout xw, {v})")
@@ -1876,7 +2033,15 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
             }
             if mode == OPT {
                 w(inout o, r#"        }"#)
-                w(inout o, r#"        None => {}"#)
+                if is(g.opts.proto.copy(), "RestJson1") && is(k.copy(), "structure") {
+                    // an unset structure payload is an empty object
+                    w(inout o, r#"        None => {"#)
+                    w(inout o, r#"            req.body = sys.lit("{{}}")"#)
+                    w(inout o, r#"            req.header("Content-Type", sys.lit("application/json"))"#)
+                    w(inout o, r#"        }"#)
+                } else {
+                    w(inout o, r#"        None => {}"#)
+                }
                 w(inout o, r#"    }"#)
             }
         }
@@ -1894,8 +2059,12 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
                     }
                     w(inout o, "    let mut xw = xml.writer()")
                     ws(inout o, "    xml.start(inout xw, sys.lit({ei_str(root)}))")
-                    match g.xmlns {
-                        Some(ns) => ws(inout o, "    xml.attr_put(inout xw, sys.lit(\"xmlns\"), sys.lit({ei_str(ns.copy())}))")
+                    let ns = match ns_of(g, shape_traits(g, inp.copy())) {
+                        Some(x) => Some(x)
+                        None => svc_ns(g)
+                    }
+                    match ns {
+                        Some((a, u)) => ws(inout o, "    xml.attr_put(inout xw, sys.lit({ei_str(a)}), sys.lit({ei_str(u)}))")
                         None => {}
                     }
                     ws(inout o, "    xs_{type_name(g, inp.copy())}(inout xw, input)")
@@ -1923,12 +2092,12 @@ fn lower(b: List[u8]) -> List[u8] {
     out
 }
 
-fn emit_rest_output(g: Gen, inout o: String, out_sid: String) {
+fn emit_rest_output(g: Gen, inout o: String, out_sid: String, inout hl: List[(String, String)]) {
     let mems = members(g, out_sid.copy())
     let name = type_name(g, out_sid.copy())
     let mut body = false
     for mem in mems {
-        if !rest_bound(g, mem.copy()) { body = true }
+        if !rest_bound_out(g, mem.copy()) { body = true }
     }
     if body {
         if is(g.opts.proto.copy(), "RestJson1") {
@@ -1948,7 +2117,7 @@ fn emit_rest_output(g: Gen, inout o: String, out_sid: String) {
         let mode = field_mode(g, out_sid.copy(), mem.copy())
         match trait_str(g, tr.copy(), "smithy.api#httpHeader") {
             Some(hn) => {
-                let val = from_text(g, s("h"), t.copy())
+                let val = from_text(g, s("h"), t.copy(), inout hl)
                 ws(inout o, "    match client.header_of(resp, {ei_str(hn)}) {{")
                 if mode == OPT {
                     ws(inout o, "        Some(h) => {{ {fld} = Some({val}) }}")
@@ -1996,11 +2165,14 @@ fn emit_rest_output(g: Gen, inout o: String, out_sid: String) {
                     parse_body(inout o, "pd", "x_parse")
                     v = "xd_{type_name(g, t.copy())}(pd, xml.root(pd))"
                 }
+            } else if is(k.copy(), "document") {
+                parse_body(inout o, "pd", "j_parse")
+                v = s("codec.j_raw(pd, pd.root)")
             } else {
-                v = from_text(g, s("resp.body.copy()"), t.copy())
+                v = from_text(g, s("resp.body.copy()"), t.copy(), inout hl)
             }
             if mode == OPT {
-                if is_aggr(k.copy()) || is(k.copy(), "blob") || is_str_enum(k.copy()) {
+                if is_aggr(k.copy()) || is(k.copy(), "blob") || is_str_enum(k.copy()) || is(k.copy(), "document") {
                     ws(inout o, "    if resp.body.len() > 0 {{ {fld} = Some({v}) }}")
                 } else {
                     ws(inout o, "    {fld} = Some({v})")
@@ -2017,7 +2189,7 @@ fn emit_rest_output(g: Gen, inout o: String, out_sid: String) {
 
 fn op_traits(g: Gen, oid: String) -> List[model.Trait] { shape_traits(g, oid) }
 
-fn emit_ops(g: Gen, inout o: String) {
+fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
     let d = g.m.doc
     let proto = g.opts.proto.copy()
     let json_rpc = is(proto.copy(), "AwsJson1_0") || is(proto.copy(), "AwsJson1_1")
@@ -2062,7 +2234,7 @@ fn emit_ops(g: Gen, inout o: String) {
             ws(inout o, "    f.push((String.from(\"Action\"), String.from({ei_str(oname.copy())})))")
             ws(inout o, "    f.push((String.from(\"Version\"), String.from({ei_str(g.version.copy())})))")
             if !inp.is_empty() { ws(inout o, "    qs_{type_name(g, inp.copy())}(inout f, String.from(\"\"), input)") }
-            w(inout o, "    req.header(\"Content-Type\", sys.lit(\"application/x-www-form-urlencoded; charset=utf-8\"))")
+            w(inout o, "    req.header(\"Content-Type\", sys.lit(\"application/x-www-form-urlencoded\"))")
             w(inout o, "    req.body = codec.form_body(f)")
         } else {
             emit_rest_input(g, inout o, oid.copy(), inp.copy())
@@ -2086,6 +2258,54 @@ fn emit_ops(g: Gen, inout o: String) {
                     None => {}
                 }
             }
+        }
+        let mut checksum = false
+        if g.opts.aws_traits {
+            match model.trait_of(tr.copy(), "aws.protocols#httpChecksum") {
+                Some(v) => { checksum = truthy(d, v) }
+                None => {}
+            }
+        }
+        if has(tr.copy(), "smithy.api#httpChecksumRequired") && !checksum {
+            w(inout o, "    req.header(\"Content-MD5\", codec.md5_b64(req.body).bytes())")
+        }
+        match model.trait_of(tr.copy(), "smithy.api#requestCompression") {
+            Some(rc) => {
+                match json.field(d, rc, "encodings") {
+                    Some(es) => {
+                        let mut gz = false
+                        for i in 0..json.len(d, es) {
+                            if str_node(d, json.at(d, es, i).unwrap()) == Some(s("gzip")) { gz = true }
+                        }
+                        if gz { w(inout o, "    req.compress = true") }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        let hp = match model.trait_of(tr.copy(), "smithy.api#endpoint") {
+            Some(e) => field_str(d, e, "hostPrefix").unwrap_or(String.from(""))
+            None => s("")
+        }
+        if !hp.is_empty() {
+            let mems = if inp.is_empty() { List.new() } else { members(g, inp.copy()) }
+            w(inout o, "    let mut hp = String.from(\"\")")
+            for pp in path_parts(hp.bytes()) {
+                if pp.len() == 0 { continue }
+                if pp[0] == 123 {
+                    let mn = txt(bytes.slice(pp, 1, pp.len() - 1))
+                    let mem = find_member(mems.copy(), mn.copy()).unwrap()
+                    if field_mode(g, inp.copy(), mem) == OPT {
+                        ws(inout o, "    hp.append(input.{snake(mn)}.copy().unwrap_or(String.from(\"\")))")
+                    } else {
+                        ws(inout o, "    hp.append(input.{snake(mn)}.copy())")
+                    }
+                } else {
+                    ws(inout o, "    hp.push_str({ei_str(txt(pp))})")
+                }
+            }
+            w(inout o, "    req.host_prefix = hp")
         }
         // endpoint parameters
         match model.trait_of(tr.copy(), "smithy.rules#staticContextParams") {
@@ -2169,7 +2389,7 @@ fn emit_ops(g: Gen, inout o: String) {
             ws(inout o, "    if !t.is_empty() {{ out.{snake(mem.name.copy())} = Some(t) }}")
             w(inout o, "    Ok(out)")
         } else {
-            emit_rest_output(g, inout o, out.copy())
+            emit_rest_output(g, inout o, out.copy(), inout hl)
         }
         w(inout o, r#"}"#)
         blank(inout o)
@@ -2464,6 +2684,8 @@ pub fn body(g: Gen, inout o: String) {
         emit_xml_ser(g, inout o)
         emit_xml_de(g, inout o)
     }
-    emit_ops(g, inout o)
+    let mut hl: List[(String, String)] = List.new()
+    emit_ops(g, inout o, inout hl)
+    emit_header_lists(g, inout o, inout hl)
     emit_waiters(g, inout o)
 }

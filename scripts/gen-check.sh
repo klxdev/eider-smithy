@@ -1,14 +1,19 @@
 #!/bin/sh
-# smithy-gen against eider-aws: generates the 11 service modules eider-aws ships and compares
-# each, byte for byte, with eider-aws's committed <module>.ei (which eider-aws's
-# scripts/codegen.py wrote from the same models): `git show $EIDER_AWS_REF:<module>.ei`
-# (EIDER_AWS_REF defaults to HEAD; set it empty to compare with the working tree's files).
+# smithy-gen against eider-aws: generates the 11 service modules eider-aws ships, and its
+# protocol test clients (tests/protocol/{json10,json11,query,restjson,restxml}.ei), and
+# compares each, byte for byte, with eider-aws's committed file (which eider-aws's
+# scripts/codegen.py and scripts/protocol-suite.py wrote from the same models):
+# `git show $EIDER_AWS_REF:<file>` (EIDER_AWS_REF defaults to HEAD; set it empty to compare
+# with the working tree's files).
 #
-#   sh scripts/gen-check.sh [api-models-aws checkout] [eider-aws checkout]
+#   sh scripts/gen-check.sh [api-models-aws checkout] [eider-aws checkout] [smithy checkout]
 #
 # The models: the first argument, else $API_MODELS_AWS, else target/api-models-aws, fetched
 # there at the commit tools/smithy-gen/aws.ei names (MODELS_PIN; network, once). eider-aws:
-# the second argument, else $EIDER_AWS, else ../eider-aws. Builds target/bin/smithy-gen
+# the second argument, else $EIDER_AWS, else ../eider-aws. Smithy (its protocol test models):
+# the third argument, else $SMITHY_SRC, else target/smithy, fetched at aws.ei's SMITHY_PIN.
+# The protocol clients are generated twice: from the .smithy files, and from
+# scripts/smithy-ast.ei's JSON AST of them (what protocol-suite.py reads). Builds target/bin/smithy-gen
 # first (scripts/env.sh's toolchain). Prints `same <module>` or `DIFF <module>` with the first
 # line that differs, and the time the generation took; exits 1 on a difference.
 set -e
@@ -27,6 +32,19 @@ if [ -z "$models" ]; then
   fi
 fi
 awsdir=${2:-${EIDER_AWS:-$here/../eider-aws}}
+spin=$(sed -n 's/^pub const SMITHY_PIN: str = "\(.*\)"$/\1/p' "$here/tools/smithy-gen/aws.ei")
+smithy=${3:-${SMITHY_SRC:-}}
+if [ -z "$smithy" ]; then
+  smithy=$here/target/smithy
+  if [ "$(git -C "$smithy" rev-parse HEAD 2>/dev/null)" != "$spin" ]; then
+    echo "fetching smithy at $spin into $smithy"
+    rm -rf "$smithy"
+    git init -q "$smithy"
+    git -C "$smithy" fetch -q --depth 1 https://github.com/smithy-lang/smithy.git "$spin"
+    git -C "$smithy" checkout -q FETCH_HEAD
+  fi
+fi
+[ -d "$smithy/smithy-aws-protocol-tests/model" ] || die "$smithy is not a smithy checkout"
 [ -d "$models/models" ] || die "$models is not an api-models-aws checkout"
 [ -f "$awsdir/sts.ei" ] || die "$awsdir is not an eider-aws checkout"
 
@@ -40,6 +58,12 @@ mkdir -p "$out"
 t0=$(date +%s%N)
 "$here/target/bin/smithy-gen" aws "$models" -o "$out" > "$out.log"
 t1=$(date +%s%N)
+mkdir -p "$out/protocol" "$out/protocol-ast"
+"$here/target/bin/smithy-gen" aws-protocol-tests "$smithy" -o "$out/protocol" >> "$out.log"
+files=$(find "$smithy/smithy-aws-protocol-tests/model" "$smithy/smithy-protocol-tests/model" -name '*.smithy' | LC_ALL=C sort)
+# shellcheck disable=SC2086
+ei run "$here/scripts/smithy-ast.ei" -- --flatten "$out/protocol-tests.json" $files
+"$here/target/bin/smithy-gen" aws-protocol-tests "$out/protocol-tests.json" -o "$out/protocol-ast" >> "$out.log"
 
 # the first line where two files differ (python3 when there is one; else just that they do)
 first_diff() {
@@ -66,17 +90,25 @@ same() {
 
 ref=${EIDER_AWS_REF-HEAD}
 fail=0
+# check <generated file> <its path in eider-aws> <label>
+check() {
+  want=$awsdir/$2
+  if [ -n "$ref" ]; then
+    want=$1.want
+    git -C "$awsdir" show "$ref:$2" > "$want" || die "no $2 at $ref in $awsdir"
+  fi
+  if same "$want" "$1"; then echo "same $3"; else echo "DIFF $3"; first_diff "$want" "$1"; fail=1; fi
+}
 for f in "$out"/*.ei; do
   m=$(basename "$f" .ei)
-  want=$awsdir/$m.ei
-  if [ -n "$ref" ]; then
-    want=$out/$m.ei.want
-    git -C "$awsdir" show "$ref:$m.ei" > "$want" || die "no $m.ei at $ref in $awsdir"
-  fi
-  if same "$want" "$f"; then echo "same $m"; else echo "DIFF $m"; first_diff "$want" "$f"; fail=1; fi
+  check "$f" "$m.ei" "$m"
+done
+for m in json10 json11 query restjson restxml; do
+  check "$out/protocol/$m.ei" "tests/protocol/$m.ei" "tests/protocol/$m (.smithy)"
+  check "$out/protocol-ast/$m.ei" "tests/protocol/$m.ei" "tests/protocol/$m (JSON AST)"
 done
 echo "compared with eider-aws ${ref:-working tree} ($awsdir)"
 n=$(ls "$out"/*.ei | wc -l)
-echo "$n modules generated in $(( (t1 - t0) / 1000000 )) ms (api-models-aws $pin)"
+echo "$n modules generated in $(( (t1 - t0) / 1000000 )) ms (api-models-aws $pin); protocol clients from smithy $spin"
 [ $fail = 0 ] && echo "ALL SAME"
 exit $fail

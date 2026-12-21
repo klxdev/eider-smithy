@@ -28,12 +28,16 @@ per operation, `<op>_pages` for paginated operations and `wait_<name>` for waite
 
 ```sh
 target/bin/smithy-gen aws <api-models-aws checkout> [-o dir] [service ...]
+target/bin/smithy-gen aws-protocol-tests <smithy checkout | their JSON AST> [-o dir] [module ...]
 target/bin/smithy-gen model --module <name> [--dir <models dir>] [--service <shape id>] \
     [--header <file>] [-o out.ei] <file.json|file.smithy> ...
 ```
 
 `aws` writes eider-aws's 11 service modules (`sts.ei`, `dynamodb.ei`, ..., or the model
-directories named) to `dir`; `model` writes the module for one service of the given files.
+directories named) to `dir`; `aws-protocol-tests` writes eider-aws's clients for Smithy's AWS
+protocol test services (`tests/protocol/json10.ei`, ...); `model` writes the module for one
+service of the given files. A model with `.smithy` files is read as `scripts/smithy-ast.ei
+--flatten` writes it (shapes and object keys sorted), the JSON AST other tools see.
 `gen.ei` is the protocol-independent core; `aws.ei` is the AWS layer: the module's header and
 imports (`aws.client` as the SigV4 runtime, `aws.partitions`), `Client` and `new`, the
 protocol and signing name from the `aws.*` traits, S3's bucket in the host, and the endpoint
@@ -43,10 +47,12 @@ count).
 
 It is a port of eider-aws's `scripts/codegen.py` and writes the same text, byte for byte:
 
-- `sh scripts/gen-check.sh [api-models-aws checkout] [eider-aws checkout]` generates the 11
-  services and compares each with eider-aws's committed module (`git show HEAD:<module>.ei`;
-  the models are fetched into `target/api-models-aws` at the pinned commit when not given, and
-  eider-aws defaults to `../eider-aws`). The generation takes about 0.2 s.
+- `sh scripts/gen-check.sh [api-models-aws checkout] [eider-aws checkout] [smithy checkout]`
+  generates the 11 services and the 5 protocol test clients (from the `.smithy` files and from
+  smithy-ast's JSON AST of them) and compares each with eider-aws's committed file
+  (`git show $EIDER_AWS_REF:<file>`, HEAD by default; the models and smithy are fetched into
+  `target/` at the pinned commits when not given, and eider-aws defaults to `../eider-aws`).
+  The 11 services take about 0.2 s to generate.
 - `scripts/test.sh` checks the fixtures in `tools/smithy-gen/tests` offline: each model, as IDL
   and as JSON AST, gives the module codegen.py writes for it (the `.ei` next to it).
 

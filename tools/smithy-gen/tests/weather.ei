@@ -500,10 +500,13 @@ pub fn put_report(c: Client, input: PutReportInput) -> Result[PutReportOutput, c
             req.body = w.out
             req.header("Content-Type", sys.lit("application/json"))
         }
-        None => {}
+        None => {
+            req.body = sys.lit("{{}}")
+            req.header("Content-Type", sys.lit("application/json"))
+        }
     }
-    req.param("UseReports", endpoints.Bool(true))
     req.param("Kind", endpoints.Str(String.from("report")))
+    req.param("UseReports", endpoints.Bool(true))
     match input.region {
         Some(x) => req.param("Region", endpoints.Str(x.copy()))
         None => {}
@@ -555,4 +558,4 @@ pub fn wait_city_exists(c: Client, input: GetCityInput, max_wait_secs: i64) -> R
     Err(client.Waiter(String.from("unreachable")))
 }
 
-const RULES: str = "{{\"version\":\"1.0\",\"parameters\":{{\"Region\":{{\"builtIn\":\"AWS::Region\",\"required\":false,\"documentation\":\"The region \\u00e9 {{x}}\",\"type\":\"String\"}},\"Endpoint\":{{\"builtIn\":\"SDK::Endpoint\",\"required\":false,\"type\":\"String\"}}}},\"rules\":[{{\"conditions\":[{{\"fn\":\"isSet\",\"argv\":[{{\"ref\":\"Endpoint\"}}]}}],\"endpoint\":{{\"url\":{{\"ref\":\"Endpoint\"}},\"properties\":{{}},\"headers\":{{}}}},\"type\":\"endpoint\"}},{{\"conditions\":[],\"endpoint\":{{\"url\":\"https://weather.{{Region}}.amazonaws.com\",\"properties\":{{}},\"headers\":{{}}}},\"type\":\"endpoint\"}}]}}"
+const RULES: str = "{{\"parameters\":{{\"Endpoint\":{{\"builtIn\":\"SDK::Endpoint\",\"required\":false,\"type\":\"String\"}},\"Region\":{{\"builtIn\":\"AWS::Region\",\"documentation\":\"The region \\u00e9 {{x}}\",\"required\":false,\"type\":\"String\"}}}},\"rules\":[{{\"conditions\":[{{\"argv\":[{{\"ref\":\"Endpoint\"}}],\"fn\":\"isSet\"}}],\"endpoint\":{{\"headers\":{{}},\"properties\":{{}},\"url\":{{\"ref\":\"Endpoint\"}}}},\"type\":\"endpoint\"}},{{\"conditions\":[],\"endpoint\":{{\"headers\":{{}},\"properties\":{{}},\"url\":\"https://weather.{{Region}}.amazonaws.com\"}},\"type\":\"endpoint\"}}],\"version\":\"1.0\"}}"
