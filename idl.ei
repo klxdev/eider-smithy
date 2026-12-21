@@ -540,8 +540,13 @@ fn tagged(inout p: P) -> Result[u32, Error] {
         return Ok(str_node(inout p, encoding.base64(b).bytes()))
     }
     if bytes.eq(tag, sys.lit("hex")) {
+        // whitespace between digits, and `#` comments to the end of a line, are allowed
         let mut digits: List[u8] = List.new()
+        let mut comment = false
         for c in raw {
+            if c == 10 { comment = false }
+            if c == 35 { comment = true }
+            if comment { continue }
             if c != 32 && c != 9 && c != 10 && c != 13 { digits.push(c) }
         }
         let b = match encoding.unhex(digits) {

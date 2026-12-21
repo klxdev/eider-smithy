@@ -1,0 +1,53 @@
+//! smithy-ast: reads Smithy models (`.smithy` IDL files and `.json` AST files) and writes the
+//! assembled model as one JSON AST document.
+//!
+//!   ei run scripts/smithy-ast.ei -- [--flatten] <out.json> <file>...
+
+import core.sys
+import std.bytes
+import std.env
+import std.fs
+import json
+import smithy.idl
+import smithy.model
+
+fn main() uses io, fs {
+    let args = env.args()
+    let mut flat = false
+    let mut files: List[List[u8]] = List.new()
+    for i in 1..args.len() {
+        if bytes.eq(args[i].copy(), sys.lit("--flatten")) { flat = true } else { files.push(args[i].copy()) }
+    }
+    if files.len() < 2 {
+        print("usage: smithy-ast [--flatten] <out.json> <file>...")
+        return
+    }
+    let mut docs: List[json.Doc] = List.new()
+    for i in 1..files.len() {
+        let path = String.from_bytes(files[i].copy()).unwrap()
+        let text = match fs.read(files[i].copy()) {
+            Ok(t) => t
+            Err(e) => { print("smithy-ast: {path}: {e}"); return }
+        }
+        if bytes.ends_with(files[i].copy(), sys.lit(".json")) {
+            match model.load_json(text) {
+                Ok(d) => docs.push(d)
+                Err(e) => { print("smithy-ast: {path}: {e}"); return }
+            }
+        } else {
+            match idl.parse(text, path.copy()) {
+                Ok(d) => docs.push(d)
+                Err(e) => { let t = idl.error_text(e); print("smithy-ast: {t}"); return }
+            }
+        }
+    }
+    let m = match model.assemble(docs, false) {
+        Ok(m) => m
+        Err(e) => { print("smithy-ast: {e}"); return }
+    }
+    let out = if flat { model.to_json(model.flatten(m)) } else { model.to_json(m) }
+    match fs.write(files[0].copy(), out) {
+        Ok(_) => {}
+        Err(e) => print("smithy-ast: {e}")
+    }
+}

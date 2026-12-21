@@ -801,65 +801,102 @@ pub fn canonical(m: Model) -> List[u8] {
         if bytes.starts_with(sh.id.bytes(), sys.lit("smithy.api#")) { continue }
         bytes.append(inout out, sh.id.bytes())
         out.push(32)
-        // keys sorted: members/member/key/value, mixins, props, traits, type
-        let mut parts: List[(String, List[u8])] = List.new()
-        if sh.kind == s("list") || sh.kind == s("map") {
-            for x in sh.members {
-                let mut b: List[u8] = List.new()
-                write_member(inout b, m.doc, x.copy())
-                parts.push((x.name.copy(), b))
-            }
-        } else if sh.members.len() > 0 || sh.kind == s("structure") || sh.kind == s("union") || sh.kind == s("enum") || sh.kind == s("intEnum") {
-            let mut ms = sh.members.copy()
-            ms = sort.sort_by(ms, |a: Member, b: Member| -> Ordering { cmp_str(a.name.copy(), b.name.copy()) })
-            let mut b: List[u8] = List.new()
-            b.push(123)
-            let mut first = true
-            for x in ms {
-                if !first { b.push(44) }
-                first = false
-                json.quote_into(inout b, x.name.bytes())
-                b.push(58)
-                write_member(inout b, m.doc, x)
-            }
-            b.push(125)
-            parts.push((s("members"), b))
-        }
-        if sh.mixins.len() > 0 {
-            let mut b: List[u8] = List.new()
-            b.push(91)
-            for i in 0..sh.mixins.len() {
-                if i > 0 { b.push(44) }
-                bytes.append(inout b, sys.lit("{{\"target\":"))
-                json.quote_into(inout b, sh.mixins[i].bytes())
-                b.push(125)
-            }
-            b.push(93)
-            parts.push((s("mixins"), b))
-        }
-        for p in sh.props {
-            let mut b: List[u8] = List.new()
-            write_sorted(inout b, m.doc, p.value)
-            parts.push((p.key.copy(), b))
-        }
-        if sh.traits.len() > 0 {
-            let mut b: List[u8] = List.new()
-            write_traits(inout b, m.doc, sh.traits.copy())
-            parts.push((s("traits"), b))
-        }
-        let mut tb: List[u8] = List.new()
-        json.quote_into(inout tb, sh.kind.bytes())
-        parts.push((s("type"), tb))
-        parts = sort.sort_by(parts, |a: (String, List[u8]), b: (String, List[u8])| -> Ordering { cmp_str(a.0.copy(), b.0.copy()) })
-        out.push(123)
-        for i in 0..parts.len() {
-            if i > 0 { out.push(44) }
-            json.quote_into(inout out, parts[i].0.bytes())
-            out.push(58)
-            bytes.append(inout out, parts[i].1.copy())
-        }
-        out.push(125)
+        write_shape(inout out, m, sh, true)
         out.push(10)
     }
     out
+}
+
+/// The model as a Smithy JSON AST document (`smithy`, `metadata`, `shapes`; the prelude's
+/// shapes left out): shapes sorted by id, members in their order, other object keys sorted.
+pub fn to_json(m: Model) -> List[u8] {
+    let mut shapes = m.shapes.copy()
+    shapes = sort.sort_by(shapes, |a: Shape, b: Shape| -> Ordering { cmp_str(a.id.copy(), b.id.copy()) })
+    let mut out = sys.lit("{{\"smithy\":")
+    json.quote_into(inout out, m.version.bytes())
+    if m.meta_keys.len() > 0 {
+        bytes.append(inout out, sys.lit(",\"metadata\":{{"))
+        for i in 0..m.meta_keys.len() {
+            if i > 0 { out.push(44) }
+            json.quote_into(inout out, m.meta_keys[i].bytes())
+            out.push(58)
+            write_sorted(inout out, m.doc, m.meta_vals[i])
+        }
+        out.push(125)
+    }
+    bytes.append(inout out, sys.lit(",\"shapes\":{{"))
+    let mut first = true
+    for sh in shapes {
+        if bytes.starts_with(sh.id.bytes(), sys.lit("smithy.api#")) { continue }
+        if !first { out.push(44) }
+        first = false
+        out.push(10)
+        json.quote_into(inout out, sh.id.bytes())
+        out.push(58)
+        write_shape(inout out, m, sh, false)
+    }
+    bytes.append(inout out, sys.lit("\n}}}}\n"))
+    out
+}
+
+/// One shape's JSON AST object, keys sorted.
+fn write_shape(inout out: List[u8], m: Model, sh: Shape, sort_members: bool) {
+    // keys sorted: members/member/key/value, mixins, props, traits, type
+    let mut parts: List[(String, List[u8])] = List.new()
+    if sh.kind == s("list") || sh.kind == s("set") || sh.kind == s("map") {
+        for x in sh.members {
+            let mut b: List[u8] = List.new()
+            write_member(inout b, m.doc, x.copy())
+            parts.push((x.name.copy(), b))
+        }
+    } else if sh.members.len() > 0 || sh.kind == s("structure") || sh.kind == s("union") || sh.kind == s("enum") || sh.kind == s("intEnum") {
+        let mut ms = sh.members.copy()
+        if sort_members { ms = sort.sort_by(ms, |a: Member, b: Member| -> Ordering { cmp_str(a.name.copy(), b.name.copy()) }) }
+        let mut b: List[u8] = List.new()
+        b.push(123)
+        let mut first = true
+        for x in ms {
+            if !first { b.push(44) }
+            first = false
+            json.quote_into(inout b, x.name.bytes())
+            b.push(58)
+            write_member(inout b, m.doc, x)
+        }
+        b.push(125)
+        parts.push((s("members"), b))
+    }
+    if sh.mixins.len() > 0 {
+        let mut b: List[u8] = List.new()
+        b.push(91)
+        for i in 0..sh.mixins.len() {
+            if i > 0 { b.push(44) }
+            bytes.append(inout b, sys.lit("{{\"target\":"))
+            json.quote_into(inout b, sh.mixins[i].bytes())
+            b.push(125)
+        }
+        b.push(93)
+        parts.push((s("mixins"), b))
+    }
+    for p in sh.props {
+        let mut b: List[u8] = List.new()
+        write_sorted(inout b, m.doc, p.value)
+        parts.push((p.key.copy(), b))
+    }
+    if sh.traits.len() > 0 {
+        let mut b: List[u8] = List.new()
+        write_traits(inout b, m.doc, sh.traits.copy())
+        parts.push((s("traits"), b))
+    }
+    let mut tb: List[u8] = List.new()
+    json.quote_into(inout tb, sh.kind.bytes())
+    parts.push((s("type"), tb))
+    parts = sort.sort_by(parts, |a: (String, List[u8]), b: (String, List[u8])| -> Ordering { cmp_str(a.0.copy(), b.0.copy()) })
+    out.push(123)
+    for i in 0..parts.len() {
+        if i > 0 { out.push(44) }
+        json.quote_into(inout out, parts[i].0.bytes())
+        out.push(58)
+        bytes.append(inout out, parts[i].1.copy())
+    }
+    out.push(125)
 }
