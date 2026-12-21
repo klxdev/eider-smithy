@@ -5,6 +5,7 @@
 import core.sys
 import std.bytes
 import std.encoding
+import std.sort
 import std.strings
 import std.time
 import json
@@ -439,6 +440,35 @@ pub fn header_list(items: List[String]) -> List[u8] {
 }
 
 /// Splits a list header value (quoted items kept whole).
+/// A header list's items joined with ", ", none quoted: for HTTP dates, which hold a comma
+/// of their own and are never quoted.
+pub fn header_list_plain(items: List[String]) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    for i in 0..items.len() {
+        if i > 0 { bytes.append(inout out, sys.lit(", ")) }
+        bytes.append(inout out, items[i].bytes())
+    }
+    out
+}
+
+/// A header list of HTTP dates (`Mon, 16 Dec 2019 23:48:18 GMT, Tue, ...`): each date holds
+/// one comma, so the items are every two comma-separated parts.
+pub fn split_http_dates(v: List[u8]) -> List[String] {
+    let parts = bytes.split(v, 44)
+    let mut out: List[String] = List.new()
+    let mut i: usize = 0
+    while i < parts.len() {
+        let mut d = parts[i].copy()
+        if i + 1 < parts.len() {
+            d.push(44)
+            bytes.append(inout d, parts[i + 1].copy())
+        }
+        out.push(String.from_bytes(bytes.trim(d)).unwrap_or(String.from("")))
+        i += 2
+    }
+    out
+}
+
 pub fn split_header(v: List[u8]) -> List[String] {
     let mut out: List[String] = List.new()
     let mut cur: List[u8] = List.new()
@@ -492,4 +522,79 @@ pub fn crc32_b64(data: List[u8]) -> String {
     out.push(((c >> 8) & 255) as u8)
     out.push((c & 255) as u8)
     encoding.base64(out)
+}
+
+// ------------------------------------------------------------------ MD5
+
+fn md5_k() -> List[u64] { List[3614090360, 3905402710, 606105819, 3250441966, 4118548399, 1200080426, 2821735955, 4249261313, 1770035416, 2336552879, 4294925233, 2304563134, 1804603682, 4254626195, 2792965006, 1236535329, 4129170786, 3225465664, 643717713, 3921069994, 3593408605, 38016083, 3634488961, 3889429448, 568446438, 3275163606, 4107603335, 1163531501, 2850285829, 4243563512, 1735328473, 2368359562, 4294588738, 2272392833, 1839030562, 4259657740, 2763975236, 1272893353, 4139469664, 3200236656, 681279174, 3936430074, 3572445317, 76029189, 3654602809, 3873151461, 530742520, 3299628645, 4096336452, 1126891415, 2878612391, 4237533241, 1700485571, 2399980690, 4293915773, 2240044497, 1873313359, 4264355552, 2734768916, 1309151649, 4149444226, 3174756917, 718787259, 3951481745] }
+fn md5_s() -> List[u64] { List[7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21] }
+
+fn md5_rotl(x: u64, n: u64) -> u64 { ((x << n) | (x >> (32 - n))) & 0xFFFFFFFF }
+
+/// MD5 (RFC 1321) of `data`: for `Content-MD5`, which `@httpChecksumRequired` asks for.
+pub fn md5(data: List[u8]) -> List[u8] {
+    let mut msg = data.copy()
+    let bits = (data.len() as u64) * 8
+    msg.push(0x80)
+    while msg.len() % 64 != 56 { msg.push(0) }
+    for i in 0..8 { msg.push(((bits >> ((i as u64) * 8)) & 0xFF) as u8) }
+    let mut h0: u64 = 0x67452301
+    let mut h1: u64 = 0xefcdab89
+    let mut h2: u64 = 0x98badcfe
+    let mut h3: u64 = 0x10325476
+    let kk = md5_k()
+    let ss = md5_s()
+    let mut off: usize = 0
+    while off < msg.len() {
+        let mut w: List[u64] = List.new()
+        for j in (0 as usize)..16 {
+            let b = off + j * 4
+            w.push((msg[b] as u64) | ((msg[b + 1] as u64) << 8) | ((msg[b + 2] as u64) << 16) | ((msg[b + 3] as u64) << 24))
+        }
+        let mut a = h0
+        let mut b = h1
+        let mut c = h2
+        let mut d = h3
+        for i in (0 as usize)..64 {
+            let mut f: u64 = 0
+            let mut g: usize = 0
+            if i < 16 {
+                f = (b & c) | ((b ^ 0xFFFFFFFF) & d)
+                g = i
+            } else if i < 32 {
+                f = (d & b) | ((d ^ 0xFFFFFFFF) & c)
+                g = (5 * i + 1) % 16
+            } else if i < 48 {
+                f = b ^ c ^ d
+                g = (3 * i + 5) % 16
+            } else {
+                f = c ^ (b | (d ^ 0xFFFFFFFF))
+                g = (7 * i) % 16
+            }
+            let t = (a + f + kk[i] + w[g]) & 0xFFFFFFFF
+            a = d
+            d = c
+            c = b
+            b = (b + md5_rotl(t, ss[i])) & 0xFFFFFFFF
+        }
+        h0 = (h0 + a) & 0xFFFFFFFF
+        h1 = (h1 + b) & 0xFFFFFFFF
+        h2 = (h2 + c) & 0xFFFFFFFF
+        h3 = (h3 + d) & 0xFFFFFFFF
+        off += 64
+    }
+    let mut out: List[u8] = List.new()
+    for h in List[h0, h1, h2, h3] {
+        for i in 0..4 { out.push(((h >> ((i as u64) * 8)) & 0xFF) as u8) }
+    }
+    out
+}
+
+/// Base64 of MD5: a `Content-MD5` header's value.
+pub fn md5_b64(data: List[u8]) -> String { encoding.base64(md5(data)) }
+
+/// A map's entries sorted by key: the order maps are written in (query and XML bodies), since a
+/// map keeps none of its own.
+pub fn by_key[V](es: List[(String, V)]) -> List[(String, V)] {
+    sort.sort_by(es, |a: (String, V), b: (String, V)| -> Ordering { a.0.compare(b.0) })
 }

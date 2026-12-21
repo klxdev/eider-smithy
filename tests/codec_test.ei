@@ -1,6 +1,7 @@
 // aws.codec and aws.client's error reading, against values computed independently
 // (Python's zlib, email.utils and datetime).
 import core.sys
+import std.strings
 import std.time
 import http
 import smithy.client
@@ -70,4 +71,10 @@ fn main() uses io {
     say("s3 error", client.error_text(client.error_of(client.RestXml, 403, none.copy(), sys.lit("<Error><Code>AccessDenied</Code><Message>Access Denied</Message><RequestId>s-1</RequestId></Error>"))))
     say("empty 404", client.error_text(client.error_of(client.RestXml, 404, none.copy(), List.new())))
     say("empty 503", client.error_text(client.error_of(client.AwsJson1_0, 503, none.copy(), sys.lit("not json"))))
+    // MD5 (RFC 1321's test suite), as Content-MD5 gives it
+    say("md5 empty", codec.md5_b64(sys.lit("")))
+    say("md5 abc", codec.md5_b64(sys.lit("abc")))
+    say("md5 alphabet", codec.md5_b64(sys.lit("abcdefghijklmnopqrstuvwxyz")))
+    say("md5 80 digits", codec.md5_b64(sys.lit("12345678901234567890123456789012345678901234567890123456789012345678901234567890")))
+    say("http dates", strings.join(codec.split_http_dates(sys.lit("Mon, 16 Dec 2019 23:48:18 GMT, Tue, 17 Dec 2019 00:00:00 GMT")), "|"))
 }

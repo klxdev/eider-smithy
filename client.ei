@@ -81,11 +81,15 @@ pub type Request = {
     ep_names: List[String],
     ep_vals: List[rules.Value],
     unsigned_payload: bool,
+    /// Put before the endpoint's host (`@endpoint`'s `hostPrefix`, labels filled in).
+    host_prefix: String,
+    /// Gzip the body (`@requestCompression`), when the client's settings allow it.
+    compress: bool,
 }
 
 /// A request for `op`: `POST /` with nothing else.
 pub fn request(op: str) -> Request {
-    Request(String.from(op), String.from("POST"), String.from("/"), List.new(), List.new(), List.new(), List.new(), List.new(), false)
+    Request(String.from(op), String.from("POST"), String.from("/"), List.new(), List.new(), List.new(), List.new(), List.new(), false, String.from(""), false)
 }
 
 impl Request {
