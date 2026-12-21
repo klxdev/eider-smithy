@@ -1,0 +1,95 @@
+ok   elided-members
+ok   empty
+ok   expects-br
+ok   forward-reference-resolver
+ok   list-and-sets
+ok   main-test
+ok   maps-2.0
+ok   maps
+ok   metadata
+ok   multiple-traits-same-name
+ok   optional-commas
+ok   service-version-not-required
+ok   service-with-errors
+ok   service-with-nonconflicting-unit
+ok   service-with-rename
+ok   shape-id-does-not-conflict-with-tagged-literals
+ok   simple-shapes
+ok   structures
+ok   text-blocks
+ok   trait-definitions
+ok   trait-locations (parses)
+ok   traits
+ok   unions
+ok   unknown-control-statement
+ok   version-full
+ok   version-simple
+ok   2/inline-collections
+ok   2/member-indexes
+ok   2/tagged-literals
+ok   2.1/enums
+ok   2.1/inline-collections-grouping
+ok   2.1/inline-collections-local-target
+ok   2.1/inline-collections-nested-local-target
+ok   2.1/inline-collections-union
+ok   2.1/inline-collections-use
+ok   2.1/inline-collections
+ok   2.1/inline-io
+ok   2.1/member-indexes
+ok   2.1/mixins
+ok   2.1/resource-properties
+ok   2.1/simple-shapes
+ok   2.1/tagged-literals-textblock
+ok   2.1/tagged-literals
+ok   apply/apply-block-empty
+ok   apply/apply-statements
+ok   apply/block-apply-statement
+ok   defaults/members-can-be-default-and-required
+ok   defaults/valid-defaults
+ok   doc-comments/doc-comments-ignored-after-shape
+ok   doc-comments/doc-comments
+ok   enums/enum-docs
+ok   enums/enums
+ok   enums/short-form-enum
+ok   inline-io/custom-suffix
+ok   inline-io/inline-io
+ok   mixins/enum-mixins
+ok   mixins/enum-mixins (flattened)
+ok   mixins/idl-mixins-redefine-member
+ok   mixins/idl-mixins-redefine-member (flattened)
+ok   mixins/loads-mixins-with-whitespace
+ok   mixins/loads-mixins
+ok   mixins/loads-mixins (flattened)
+ok   mixins/mixin-names
+ok   mixins/mixins-on-operation
+ok   mixins/mixins-with-conflicting-trait-values (flattened)
+ok   mixins/mixins-with-member-override-1 (flattened)
+ok   mixins/mixins-with-member-override-2 (flattened)
+ok   mixins/mixins-with-member-override-3 (flattened)
+ok   mixins/mixins-with-member-override-4 (flattened)
+ok   mixins/mixins-with-members-and-traits
+ok   mixins/mixins-with-members-and-traits (flattened)
+ok   mixins/mixins-with-members
+ok   mixins/mixins-with-members (flattened)
+ok   mixins/mixins-with-mixin-local-traits
+ok   mixins/mixins-with-mixin-local-traits (flattened)
+ok   mixins/no-empty-apply-types
+ok   mixins/operations
+ok   mixins/operations (flattened)
+ok   mixins/resources
+ok   mixins/resources (flattened)
+ok   mixins/services
+ok   mixins/services (flattened)
+ok   operations/errors-before-input
+ok   operations/operation-no-newline-after-properties
+ok   operations/operation-with-all
+ok   operations/operation-with-errors
+ok   operations/operation-with-inline-input
+ok   operations/operation-with-input-and-output
+ok   operations/operation-with-input
+ok   operations/operation-with-no-properties
+ok   operations/operation-with-output
+ok   operations/output-before-input
+ok   traits/reference-shape-from-trait
+ok   use/use-shapes
+ok   use/use-traits

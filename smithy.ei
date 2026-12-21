@@ -1,5 +1,8 @@
 //! smithy: Smithy for Eider (klxdev/eider-smithy#7). README.md is the guide.
 //!
+//! - `smithy.idl`: the Smithy IDL (2.0 and 2.1) read into Smithy's JSON AST
+//! - `smithy.model`: models from the JSON AST or the IDL: assembled, applied, flattened
+//! - `smithy.prelude`: Smithy's prelude
 //! - `smithy.client`: the types generated clients are written against, and error parsing
 //! - `smithy.rules`: the endpoint rules engine
 //! - `smithy.xml`, `smithy.codec`: the wire formats the protocols share

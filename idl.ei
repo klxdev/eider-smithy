@@ -1,0 +1,1282 @@
+//! smithy.idl: the Smithy IDL (2.0 and 2.1) read into Smithy's JSON AST.
+//!
+//! `parse(src, file)` reads one `.smithy` file and gives the JSON AST of what it defines (a
+//! `json.Doc`: `{"smithy": version, "metadata": {..}, "shapes": {..}}`), the form Smithy's own
+//! tools exchange models in, so the IDL and JSON models load the same way (`smithy.model`).
+//!
+//! What it reads: the control section (`$version`, `$operationInputSuffix`,
+//! `$operationOutputSuffix`), metadata, `namespace` and `use`; every shape kind, with traits,
+//! mixins (`with [..]`), `for` resources, member defaults (`= value`) and elided members
+//! (`$name`, resolved when the model is assembled); enum and intEnum members; inline operation
+//! input and output (`input := {..}`); service and resource bodies; `apply` statements; doc
+//! comments (`///`, as `smithy.api#documentation`, only right before a shape's or member's
+//! traits); text blocks; and IDL 2.1's inline collections (`[T]`, `{K: V}`), member indexes
+//! (`1. name: T`, as `smithy.protocols#idx`) and tagged literals (`#re`, `#b`, `#hex`,
+//! `#timestamp`).
+//!
+//! Relative shape ids resolve as the IDL says: a `use`d name, then a shape this file defines in
+//! its namespace, then the prelude (`smithy.api`), else the file's namespace. Unquoted node
+//! values are shape ids and resolve the same way. IDL 1.0's `set` is read as a list with
+//! `@uniqueItems`; 1.0's other upgrades (boxing, defaults of primitives) are not made.
+
+import core.sys
+import std.bytes
+import std.encoding
+import std.time
+import json
+import smithy.prelude
+
+/// A syntax error: what, and where (1-based line and column).
+pub type Error = { msg: String, file: String, line: u32, col: u32 }
+
+pub fn error_text(e: Error) -> String {
+    let mut m = e.file.copy()
+    m.push_str(":")
+    m.append(String.from_bytes(bytes.from_i64(e.line as i64)).unwrap())
+    m.push_str(":")
+    m.append(String.from_bytes(bytes.from_i64(e.col as i64)).unwrap())
+    m.push_str(": ")
+    m.append(e.msg.copy())
+    m
+}
+
+type Apply = { id: List[u8], keys: List[List[u8]], vals: List[u32] }
+
+type P = {
+    src: List[u8],
+    i: usize,
+    file: String,
+    d: json.Doc,
+    ns: List[u8],
+    imports: Map[String, String],
+    defined: Map[String, bool],
+    prelude: Map[String, bool],
+    collect: bool,
+    names: List[String],
+    shape_ids: List[List[u8]],
+    shape_nodes: List[u32],
+    applies: List[Apply],
+    meta_k: List[List[u8]],
+    meta_v: List[u32],
+    version: List[u8],
+    in_suffix: List[u8],
+    out_suffix: List[u8],
+    docs: List[List[u8]],
+    ws_end: usize,
+}
+
+/// Reads one file of the IDL into its JSON AST.
+pub fn parse(src: List[u8], file: String) -> Result[json.Doc, Error] {
+    let mut pre: Map[String, bool] = Map.new()
+    for n in bytes.split(prelude.names(), 32) { pre.insert(txt(n), true) }
+    // pass 1: the names this file defines, so references to them (forward ones too) resolve
+    let mut p1 = start(src.copy(), file.copy(), pre.copy(), Map.new(), true)
+    run(inout p1)?
+    let mut defined: Map[String, bool] = Map.new()
+    for n in p1.names { defined.insert(n, true) }
+    let mut p = start(src, file, pre, defined, false)
+    run(inout p)?
+    Ok(finish(inout p))
+}
+
+fn start(src: List[u8], file: String, pre: Map[String, bool], defined: Map[String, bool], collect: bool) -> P {
+    P(src, 0, file, json.new_doc(), List.new(), Map.new(), defined, pre, collect, List.new(), List.new(), List.new(), List.new(), List.new(), List.new(), sys.lit("2.0"), sys.lit("Input"), sys.lit("Output"), List.new(), 0)
+}
+
+fn txt(b: List[u8]) -> String { String.from_bytes(b).unwrap_or(String.from("?")) }
+
+// ------------------------------------------------------------------ characters
+
+fn peek(p: P) -> u8 { if p.i < p.src.len() { p.src[p.i] } else { 0 } }
+
+fn at(p: P, k: usize) -> u8 { if p.i + k < p.src.len() { p.src[p.i + k] } else { 0 } }
+
+fn eof(p: P) -> bool { p.i >= p.src.len() }
+
+fn fail(p: P, msg: str) -> Error {
+    let mut line: u32 = 1
+    let mut col: u32 = 1
+    let mut k: usize = 0
+    while k < p.i && k < p.src.len() {
+        if p.src[k] == 10 {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+        k += 1
+    }
+    Error(String.from(msg), p.file.copy(), line, col)
+}
+
+fn fail_s(p: P, msg: String) -> Error {
+    let e = fail(p, "")
+    Error(msg, e.file, e.line, e.col)
+}
+
+/// Whitespace, commas and comments. Doc comments (`///`) seen in one run are kept in
+/// `docs` until a token is read; a shape or member takes them before its traits.
+fn ws(inout p: P) {
+    if p.i != p.ws_end { p.docs = List.new() }
+    while p.i < p.src.len() {
+        let c = p.src[p.i]
+        if c == 32 || c == 9 || c == 10 || c == 13 || c == 44 {
+            p.i += 1
+            continue
+        }
+        if c == 47 && at(p, 1) == 47 {
+            let doc = at(p, 2) == 47 && line_start(p)
+            let s = p.i + 3
+            while p.i < p.src.len() && p.src[p.i] != 10 { p.i += 1 }
+            if doc {
+                let mut line = bytes.slice(p.src, s, p.i)
+                if line.len() > 0 && line[line.len() - 1] == 13 { line = bytes.slice(line, 0, line.len() - 1) }
+                if line.len() > 0 && line[0] == 32 { line = bytes.slice(line, 1, line.len()) }
+                p.docs.push(line)
+            }
+            continue
+        }
+        break
+    }
+    p.ws_end = p.i
+}
+
+/// Whether only spaces and tabs come before p.i on its line: a `///` after other text on its
+/// line is a plain comment.
+fn line_start(p: P) -> bool {
+    let mut k = p.i
+    while k > 0 {
+        let c = p.src[k - 1]
+        if c == 10 { return true }
+        if c != 32 && c != 9 && c != 13 { return false }
+        k -= 1
+    }
+    true
+}
+
+/// Spaces and tabs only (within a line).
+fn sp(inout p: P) {
+    while p.i < p.src.len() && (p.src[p.i] == 32 || p.src[p.i] == 9) { p.i += 1 }
+}
+
+fn take_docs(inout p: P) -> List[List[u8]] {
+    let none: List[List[u8]] = List.new()
+    let d = if p.i == p.ws_end { p.docs.copy() } else { none }
+    p.docs = List.new()
+    d
+}
+
+fn expect(inout p: P, c: u8, what: str) -> Result[(), Error] {
+    if peek(p) != c {
+        let mut m = String.from("expected ")
+        m.push_str(what)
+        return Err(fail_s(p, m))
+    }
+    p.i += 1
+    Ok(())
+}
+
+fn is_id_start(c: u8) -> bool { bytes.is_alpha(c) || c == 95 }
+
+fn ident(inout p: P) -> Result[List[u8], Error] {
+    if !is_id_start(peek(p)) { return Err(fail(p, "expected an identifier")) }
+    let s = p.i
+    while p.i < p.src.len() && bytes.is_ident(p.src[p.i]) { p.i += 1 }
+    Ok(bytes.slice(p.src, s, p.i))
+}
+
+fn kw(p: P, word: str) -> bool {
+    let w = sys.lit(word)
+    if p.i + w.len() > p.src.len() { return false }
+    if !bytes.eq(bytes.slice(p.src, p.i, p.i + w.len()), w) { return false }
+    let n = at(p, w.len())
+    !(bytes.is_ident(n) || n == 46 || n == 35 || n == 36)
+}
+
+/// A shape id as written: `ns.a#Name$member`, `Name`, `Name$member`.
+fn shape_id_text(inout p: P) -> Result[List[u8], Error] {
+    let s = p.i
+    ident(inout p)?
+    while peek(p) == 46 {
+        p.i += 1
+        ident(inout p)?
+    }
+    if peek(p) == 35 {
+        p.i += 1
+        ident(inout p)?
+    }
+    if peek(p) == 36 {
+        p.i += 1
+        ident(inout p)?
+    }
+    Ok(bytes.slice(p.src, s, p.i))
+}
+
+// ------------------------------------------------------------------ names
+
+fn abs_id(p: P, name: List[u8]) -> List[u8] {
+    let mut out = p.ns.copy()
+    out.push(35)
+    bytes.append(inout out, name)
+    out
+}
+
+/// A relative or absolute shape id made absolute (the member part kept).
+fn resolve(p: P, raw: List[u8]) -> List[u8] {
+    if p.collect { return raw }
+    let (root, member) = match bytes.find_byte(raw, 36, 0) {
+        Some(k) => (bytes.slice(raw, 0, k), bytes.slice(raw, k, raw.len()))
+        None => (raw.copy(), List.new())
+    }
+    let mut out = if bytes.find_byte(root, 35, 0).is_some() {
+        root.copy()
+    } else {
+        match p.imports.get(txt(root.copy())) {
+            Some(u) => u.bytes()
+            None => {
+                if p.defined.get(txt(root.copy())).is_some() {
+                    abs_id(p, root.copy())
+                } else if p.prelude.get(txt(root.copy())).is_some() {
+                    let mut x = sys.lit("smithy.api#")
+                    bytes.append(inout x, root.copy())
+                    x
+                } else {
+                    abs_id(p, root.copy())
+                }
+            }
+        }
+    }
+    bytes.append(inout out, member)
+    out
+}
+
+fn define(inout p: P, name: List[u8]) {
+    if p.collect { p.names.push(txt(name)) }
+}
+
+// ------------------------------------------------------------------ JSON nodes
+
+fn str_node(inout p: P, s: List[u8]) -> u32 { json.new_string(inout p.d, s) }
+
+fn obj(inout p: P, keys: List[List[u8]], vals: List[u32]) -> u32 { json.new_object(inout p.d, keys, vals) }
+
+fn empty_obj(inout p: P) -> u32 { json.new_object(inout p.d, List.new(), List.new()) }
+
+/// `{"target": id}`.
+fn target_node(inout p: P, id: List[u8]) -> u32 {
+    let t = str_node(inout p, id)
+    obj(inout p, List[sys.lit("target")], List[t])
+}
+
+// ------------------------------------------------------------------ node values
+
+fn node(inout p: P) -> Result[u32, Error] {
+    let c = peek(p)
+    if c == 91 {
+        p.i += 1
+        let mut items: List[u32] = List.new()
+        while true {
+            ws(inout p)
+            if eof(p) { return Err(fail(p, "unclosed `[`")) }
+            if peek(p) == 93 {
+                p.i += 1
+                break
+            }
+            items.push(node(inout p)?)
+        }
+        return Ok(json.new_array(inout p.d, items))
+    }
+    if c == 123 {
+        p.i += 1
+        let mut keys: List[List[u8]] = List.new()
+        let mut vals: List[u32] = List.new()
+        while true {
+            ws(inout p)
+            if eof(p) { return Err(fail(p, "unclosed `{{`")) }
+            if peek(p) == 125 {
+                p.i += 1
+                break
+            }
+            let k = node_key(inout p)?
+            ws(inout p)
+            expect(inout p, 58, "`:` after an object key")?
+            ws(inout p)
+            let v = node(inout p)?
+            keys.push(k)
+            vals.push(v)
+        }
+        return Ok(obj(inout p, keys, vals))
+    }
+    if c == 34 {
+        let s = string_value(inout p)?
+        return Ok(str_node(inout p, s))
+    }
+    if c == 35 { return tagged(inout p) }
+    if c == 45 || bytes.is_digit(c) { return number(inout p) }
+    if is_id_start(c) {
+        if kw(p, "true") {
+            p.i += 4
+            return Ok(json.new_bool(inout p.d, true))
+        }
+        if kw(p, "false") {
+            p.i += 5
+            return Ok(json.new_bool(inout p.d, false))
+        }
+        if kw(p, "null") {
+            p.i += 4
+            return Ok(json.new_null(inout p.d))
+        }
+        let raw = shape_id_text(inout p)?
+        let id = resolve(p, raw)
+        return Ok(str_node(inout p, id))
+    }
+    Err(fail(p, "expected a value"))
+}
+
+fn node_key(inout p: P) -> Result[List[u8], Error] {
+    if peek(p) == 34 { return quoted(inout p) }
+    ident(inout p)
+}
+
+fn number(inout p: P) -> Result[u32, Error] {
+    let s = p.i
+    if peek(p) == 45 { p.i += 1 }
+    while p.i < p.src.len() {
+        let c = p.src[p.i]
+        if bytes.is_digit(c) || c == 46 || c == 101 || c == 69 || c == 43 || c == 45 {
+            p.i += 1
+        } else {
+            break
+        }
+    }
+    let t = bytes.slice(p.src, s, p.i)
+    match json.new_number(inout p.d, t) {
+        Some(n) => Ok(n)
+        None => Err(fail(p, "not a number"))
+    }
+}
+
+/// A quoted string or a text block, escapes applied.
+fn string_value(inout p: P) -> Result[List[u8], Error] {
+    if at(p, 1) == 34 && at(p, 2) == 34 {
+        let raw = text_block_raw(inout p)?
+        return unescape(p, text_block(raw))
+    }
+    quoted(inout p)
+}
+
+/// `"..."` with escapes applied.
+fn quoted(inout p: P) -> Result[List[u8], Error] {
+    let raw = quoted_raw(inout p)?
+    unescape(p, raw)
+}
+
+/// The characters between the quotes, as written.
+fn quoted_raw(inout p: P) -> Result[List[u8], Error] {
+    expect(inout p, 34, "`\"`")?
+    let s = p.i
+    while true {
+        if eof(p) { return Err(fail(p, "unclosed string")) }
+        let c = p.src[p.i]
+        if c == 92 {
+            p.i += 2
+            continue
+        }
+        if c == 34 { break }
+        p.i += 1
+    }
+    let raw = bytes.slice(p.src, s, p.i)
+    p.i += 1
+    Ok(raw)
+}
+
+/// The characters between `"""` and `"""`, as written.
+fn text_block_raw(inout p: P) -> Result[List[u8], Error] {
+    p.i += 3
+    let s = p.i
+    while true {
+        if eof(p) { return Err(fail(p, "unclosed text block")) }
+        let c = p.src[p.i]
+        if c == 92 {
+            p.i += 2
+            continue
+        }
+        if c == 34 && at(p, 1) == 34 && at(p, 2) == 34 { break }
+        p.i += 1
+    }
+    let raw = bytes.slice(p.src, s, p.i)
+    p.i += 3
+    Ok(raw)
+}
+
+fn is_blank(l: List[u8]) -> bool {
+    for c in l {
+        if c != 32 && c != 9 { return false }
+    }
+    true
+}
+
+/// A text block's content with the incidental indentation removed (as Java's text blocks):
+/// the first line (after the opening quotes) is dropped, every line loses the smallest
+/// indentation of the non-blank lines and of the closing line, and trailing spaces go.
+fn text_block(raw: List[u8]) -> List[u8] {
+    let mut norm: List[u8] = List.new()
+    for c in raw {
+        if c != 13 { norm.push(c) }
+    }
+    let mut lines = bytes.split(norm, 10)
+    if lines.len() > 0 { lines.remove(0) }
+    let mut min: usize = 1000000
+    let n = lines.len()
+    for k in 0..n {
+        let l = lines[k].copy()
+        if is_blank(l.copy()) && k + 1 != n { continue }
+        let mut w: usize = 0
+        while w < l.len() && (l[w] == 32 || l[w] == 9) { w += 1 }
+        if w < min { min = w }
+    }
+    let mut out: List[u8] = List.new()
+    for k in 0..n {
+        let l = lines[k].copy()
+        let mut t = if is_blank(l.copy()) { List.new() } else { bytes.slice(l, if min < l.len() { min } else { l.len() }, l.len()) }
+        while t.len() > 0 && (t[t.len() - 1] == 32 || t[t.len() - 1] == 9) { t = bytes.slice(t, 0, t.len() - 1) }
+        bytes.append(inout out, t)
+        if k + 1 != n { out.push(10) }
+    }
+    out
+}
+
+fn hexval(c: u8) -> i32 {
+    if c >= 48 && c <= 57 { return (c - 48) as i32 }
+    if c >= 97 && c <= 102 { return (c - 87) as i32 }
+    if c >= 65 && c <= 70 { return (c - 55) as i32 }
+    -1
+}
+
+fn hex4(p: P, s: List[u8], k: usize) -> Result[u32, Error] {
+    if k + 4 > s.len() { return Err(fail(p, "short \\u escape")) }
+    let mut v: u32 = 0
+    for j in (0 as usize)..4 {
+        let h = hexval(s[k + j])
+        if h < 0 { return Err(fail(p, "bad \\u escape")) }
+        v = v * 16 + h as u32
+    }
+    Ok(v)
+}
+
+/// Applies the IDL's string escapes; a backslash before a newline joins the lines.
+fn unescape(p: P, s: List[u8]) -> Result[List[u8], Error] {
+    let mut out: List[u8] = List.new()
+    let mut k: usize = 0
+    while k < s.len() {
+        let c = s[k]
+        if c != 92 {
+            out.push(c)
+            k += 1
+            continue
+        }
+        if k + 1 >= s.len() { return Err(fail(p, "a string ends in `\\`")) }
+        let e = s[k + 1]
+        k += 2
+        if e == 34 { out.push(34) }
+        else if e == 92 { out.push(92) }
+        else if e == 47 { out.push(47) }
+        else if e == 39 { out.push(39) }
+        else if e == 98 { out.push(8) }
+        else if e == 102 { out.push(12) }
+        else if e == 110 { out.push(10) }
+        else if e == 114 { out.push(13) }
+        else if e == 116 { out.push(9) }
+        else if e == 10 {}
+        else if e == 117 {
+            let mut v = hex4(p, s, k)?
+            k += 4
+            if v >= 55296 && v <= 56319 && k + 6 <= s.len() && s[k] == 92 && s[k + 1] == 117 {
+                let lo = hex4(p, s, k + 2)?
+                if lo >= 56320 && lo <= 57343 {
+                    v = 65536 + ((v - 55296) << 10) + (lo - 56320)
+                    k += 6
+                }
+            }
+            json.put_utf8(inout out, v)
+        } else {
+            return Err(fail(p, "unknown escape in a string"))
+        }
+    }
+    Ok(out)
+}
+
+/// IDL 2.1's tagged literals: `#re "..."` (the text as written, `\"` kept), `#b "..."`
+/// (bytes, with `\xHH`, as base64), `#hex "..."` (as base64), `#timestamp "..."` (epoch
+/// seconds).
+fn tagged(inout p: P) -> Result[u32, Error] {
+    p.i += 1
+    let tag = ident(inout p)?
+    sp(inout p)
+    let block = peek(p) == 34 && at(p, 1) == 34 && at(p, 2) == 34
+    let mut raw = if block { text_block(text_block_raw(inout p)?) } else { quoted_raw(inout p)? }
+    // a tagged text block's closing `"""` on its own line adds no newline (as Smithy reads it)
+    if block && raw.len() > 0 && raw[raw.len() - 1] == 10 { raw = bytes.slice(raw, 0, raw.len() - 1) }
+    if bytes.eq(tag, sys.lit("re")) { return Ok(str_node(inout p, raw)) }
+    if bytes.eq(tag, sys.lit("b")) {
+        let mut b: List[u8] = List.new()
+        let mut k: usize = 0
+        while k < raw.len() {
+            if raw[k] == 92 && k + 1 < raw.len() && raw[k + 1] == 120 && k + 3 < raw.len() {
+                let h = hexval(raw[k + 2])
+                let l = hexval(raw[k + 3])
+                if h < 0 || l < 0 { return Err(fail(p, "bad \\x escape")) }
+                b.push((h * 16 + l) as u8)
+                k += 4
+            } else if raw[k] == 92 && k + 1 < raw.len() {
+                let one = unescape(p, bytes.slice(raw, k, k + 2))?
+                bytes.append(inout b, one)
+                k += 2
+            } else {
+                b.push(raw[k])
+                k += 1
+            }
+        }
+        return Ok(str_node(inout p, encoding.base64(b).bytes()))
+    }
+    if bytes.eq(tag, sys.lit("hex")) {
+        let mut digits: List[u8] = List.new()
+        for c in raw {
+            if c != 32 && c != 9 && c != 10 && c != 13 { digits.push(c) }
+        }
+        let b = match encoding.unhex(digits) {
+            Ok(x) => x
+            Err(_) => return Err(fail(p, "not hex"))
+        }
+        return Ok(str_node(inout p, encoding.base64(b).bytes()))
+    }
+    if bytes.eq(tag, sys.lit("timestamp")) {
+        let t = match time.parse_timestamp(raw) {
+            Ok(x) => x
+            Err(_) => return Err(fail(p, "not a timestamp"))
+        }
+        if t.nanos == 0 { return Ok(json.new_int(inout p.d, t.secs)) }
+        let mut s = bytes.from_i64(t.secs)
+        s.push(46)
+        let mut f = bytes.from_i64(t.nanos + 1000000000)
+        f = bytes.slice(f, 1, f.len())
+        while f.len() > 1 && f[f.len() - 1] == 48 { f = bytes.slice(f, 0, f.len() - 1) }
+        bytes.append(inout s, f)
+        return number_text(inout p, s)
+    }
+    let mut m = String.from("unknown tagged literal #")
+    m.append(txt(tag))
+    Err(fail_s(p, m))
+}
+
+fn number_text(inout p: P, s: List[u8]) -> Result[u32, Error] {
+    match json.new_number(inout p.d, s) {
+        Some(n) => Ok(n)
+        None => Err(fail(p, "not a number"))
+    }
+}
+
+// ------------------------------------------------------------------ traits
+
+type Traits = { keys: List[List[u8]], vals: List[u32] }
+
+fn traits(inout p: P) -> Result[Traits, Error] {
+    let mut t = Traits(List.new(), List.new())
+    while true {
+        ws(inout p)
+        if peek(p) != 64 { break }
+        let (id, v) = one_trait(inout p)?
+        push_trait(inout p, inout t, id, v)?
+    }
+    Ok(t)
+}
+
+/// Adds a trait; applying one twice is fine when the values agree.
+fn push_trait(inout p: P, inout t: Traits, id: List[u8], v: u32) -> Result[(), Error] {
+    for k in 0..t.keys.len() {
+        if bytes.eq(t.keys[k].copy(), id.copy()) {
+            let mut a: List[u8] = List.new()
+            let mut b: List[u8] = List.new()
+            json.write_into(inout a, p.d, t.vals[k])
+            json.write_into(inout b, p.d, v)
+            if bytes.eq(a, b) { return Ok(()) }
+            let mut m = String.from("conflicting values for trait `")
+            m.append(txt(id))
+            m.push_str("`")
+            return Err(fail_s(p, m))
+        }
+    }
+    t.keys.push(id)
+    t.vals.push(v)
+    Ok(())
+}
+
+/// One `@trait` or `@trait(...)`.
+fn one_trait(inout p: P) -> Result[(List[u8], u32), Error] {
+    expect(inout p, 64, "`@`")?
+    let raw = shape_id_text(inout p)?
+    let id = resolve(p, raw)
+    let v = if peek(p) == 40 {
+        p.i += 1
+        ws(inout p)
+        let x = if peek(p) == 41 {
+            empty_obj(inout p)
+        } else if struct_body(p) {
+            let mut keys: List[List[u8]] = List.new()
+            let mut vals: List[u32] = List.new()
+            while true {
+                ws(inout p)
+                if peek(p) == 41 || eof(p) { break }
+                let k = node_key(inout p)?
+                ws(inout p)
+                expect(inout p, 58, "`:` in a trait's structure")?
+                ws(inout p)
+                keys.push(k)
+                vals.push(node(inout p)?)
+            }
+            obj(inout p, keys, vals)
+        } else {
+            let n = node(inout p)?
+            ws(inout p)
+            n
+        }
+        expect(inout p, 41, "`)` closing a trait")?
+        x
+    } else {
+        empty_obj(inout p)
+    }
+    Ok((id, v))
+}
+
+/// Whether a trait's parentheses hold `key: value` pairs (a structure) rather than one value.
+fn struct_body(p: P) -> bool {
+    let mut q = p.copy()
+    let ok = match node_key(inout q) {
+        Ok(_) => true
+        Err(_) => false
+    }
+    if !ok { return false }
+    ws(inout q)
+    peek(q) == 58
+}
+
+fn add_docs(inout p: P, inout t: Traits, docs: List[List[u8]]) {
+    if docs.len() == 0 { return }
+    for k in t.keys {
+        if bytes.eq(k, sys.lit("smithy.api#documentation")) { return }
+    }
+    let v = str_node(inout p, bytes.join(docs, sys.lit("\n")))
+    t.keys.push(sys.lit("smithy.api#documentation"))
+    t.vals.push(v)
+}
+
+fn put_traits(inout p: P, inout keys: List[List[u8]], inout vals: List[u32], t: Traits) {
+    if t.keys.len() == 0 { return }
+    let o = obj(inout p, t.keys, t.vals)
+    keys.push(sys.lit("traits"))
+    vals.push(o)
+}
+
+// ------------------------------------------------------------------ statements
+
+fn run(inout p: P) -> Result[(), Error] {
+    // control and metadata sections, the namespace, use statements
+    while true {
+        ws(inout p)
+        if eof(p) { return Ok(()) }
+        if peek(p) == 36 {
+            p.i += 1
+            let k = node_key(inout p)?
+            ws(inout p)
+            expect(inout p, 58, "`:` after a control key")?
+            ws(inout p)
+            let v = node(inout p)?
+            let s = json.as_str(p.d, v).unwrap_or(List.new())
+            if bytes.eq(k, sys.lit("version")) { p.version = s }
+            else if bytes.eq(k, sys.lit("operationInputSuffix")) { p.in_suffix = s }
+            else if bytes.eq(k, sys.lit("operationOutputSuffix")) { p.out_suffix = s }
+            continue
+        }
+        if kw(p, "metadata") {
+            p.i += 8
+            ws(inout p)
+            let k = node_key(inout p)?
+            ws(inout p)
+            expect(inout p, 61, "`=` after a metadata key")?
+            ws(inout p)
+            let v = node(inout p)?
+            p.meta_k.push(k)
+            p.meta_v.push(v)
+            continue
+        }
+        break
+    }
+    ws(inout p)
+    if eof(p) { return Ok(()) }
+    if !kw(p, "namespace") { return Err(fail(p, "expected `namespace`")) }
+    p.i += 9
+    ws(inout p)
+    let s = p.i
+    ident(inout p)?
+    while peek(p) == 46 {
+        p.i += 1
+        ident(inout p)?
+    }
+    p.ns = bytes.slice(p.src, s, p.i)
+    while true {
+        ws(inout p)
+        if !kw(p, "use") { break }
+        p.i += 3
+        ws(inout p)
+        let id = shape_id_text(inout p)?
+        match bytes.find_byte(id, 35, 0) {
+            Some(k) => { p.imports.insert(txt(bytes.slice(id, k + 1, id.len())), txt(id)) }
+            None => return Err(fail(p, "`use` needs an absolute shape id"))
+        }
+    }
+    while true {
+        ws(inout p)
+        if eof(p) { break }
+        let docs = take_docs(inout p)
+        let mut t = traits(inout p)?
+        ws(inout p)
+        if kw(p, "apply") {
+            if t.keys.len() > 0 { return Err(fail(p, "traits can't come before `apply`")) }
+            p.i += 5
+            apply_stmt(inout p)?
+            continue
+        }
+        let kind = ident(inout p)?
+        add_docs(inout p, inout t, docs)
+        shape(inout p, kind, t)?
+    }
+    Ok(())
+}
+
+fn apply_stmt(inout p: P) -> Result[(), Error] {
+    ws(inout p)
+    let raw = shape_id_text(inout p)?
+    let id = resolve(p, raw)
+    ws(inout p)
+    let t = if peek(p) == 123 {
+        p.i += 1
+        let x = traits(inout p)?
+        ws(inout p)
+        expect(inout p, 125, "`}}` closing an apply block")?
+        x
+    } else {
+        if peek(p) != 64 { return Err(fail(p, "expected a trait after `apply`")) }
+        let mut x = Traits(List.new(), List.new())
+        let (k, v) = one_trait(inout p)?
+        x.keys.push(k)
+        x.vals.push(v)
+        x
+    }
+    for a in 0..p.applies.len() {
+        if bytes.eq(p.applies[a].id, id) {
+            for k in 0..t.keys.len() {
+                p.applies[a].keys.push(t.keys[k].copy())
+                p.applies[a].vals.push(t.vals[k])
+            }
+            return Ok(())
+        }
+    }
+    p.applies.push(Apply(id, t.keys, t.vals))
+    Ok(())
+}
+
+fn is_simple(k: List[u8]) -> bool {
+    for s in List["blob", "boolean", "document", "string", "byte", "short", "integer", "long", "float", "double", "bigInteger", "bigDecimal", "timestamp"] {
+        if bytes.eq(k, sys.lit(s)) { return true }
+    }
+    false
+}
+
+fn add_shape(inout p: P, id: List[u8], node: u32) -> Result[(), Error] {
+    for s in p.shape_ids {
+        if bytes.eq(s, id) {
+            let mut m = String.from("shape `")
+            m.append(txt(id))
+            m.push_str("` is defined twice")
+            return Err(fail_s(p, m))
+        }
+    }
+    p.shape_ids.push(id)
+    p.shape_nodes.push(node)
+    Ok(())
+}
+
+/// `with [A, B]`, if there.
+fn mixins(inout p: P) -> Result[List[u32], Error] {
+    let mut out: List[u32] = List.new()
+    ws(inout p)
+    if !kw(p, "with") { return Ok(out) }
+    p.i += 4
+    ws(inout p)
+    expect(inout p, 91, "`[` after `with`")?
+    while true {
+        ws(inout p)
+        if peek(p) == 93 {
+            p.i += 1
+            break
+        }
+        let raw = shape_id_text(inout p)?
+        let id = resolve(p, raw)
+        out.push(target_node(inout p, id))
+    }
+    Ok(out)
+}
+
+/// `for Resource`, if there.
+fn for_resource(inout p: P) -> Result[Option[List[u8]], Error] {
+    ws(inout p)
+    if !kw(p, "for") { return Ok(None) }
+    p.i += 3
+    ws(inout p)
+    let raw = shape_id_text(inout p)?
+    Ok(Some(resolve(p, raw)))
+}
+
+fn shape(inout p: P, kind: List[u8], t: Traits) -> Result[(), Error] {
+    ws(inout p)
+    let name = ident(inout p)?
+    define(inout p, name.copy())
+    let id = abs_id(p, name.copy())
+    let mut keys: List[List[u8]] = List.new()
+    let mut vals: List[u32] = List.new()
+    let mut traits = t.copy()
+    let mut ty = kind.copy()
+    let tn = str_node(inout p, ty.copy())
+    keys.push(sys.lit("type"))
+    vals.push(tn)
+    if is_simple(kind.copy()) {
+        let mx = mixins(inout p)?
+        if mx.len() > 0 {
+            let a = json.new_array(inout p.d, mx)
+            keys.push(sys.lit("mixins"))
+            vals.push(a)
+        }
+    } else if bytes.eq(kind, sys.lit("enum")) || bytes.eq(kind, sys.lit("intEnum")) {
+        let mx = mixins(inout p)?
+        if mx.len() > 0 {
+            let a = json.new_array(inout p.d, mx)
+            keys.push(sys.lit("mixins"))
+            vals.push(a)
+        }
+        ws(inout p)
+        let m = enum_members(inout p, bytes.eq(kind, sys.lit("enum")))?
+        keys.push(sys.lit("members"))
+        vals.push(m)
+    } else if bytes.eq(ty, sys.lit("list")) || bytes.eq(ty, sys.lit("set")) || bytes.eq(kind, sys.lit("map")) || bytes.eq(kind, sys.lit("structure")) || bytes.eq(kind, sys.lit("union")) {
+        let res = for_resource(inout p)?
+        let mx = mixins(inout p)?
+        if mx.len() > 0 {
+            let a = json.new_array(inout p.d, mx)
+            keys.push(sys.lit("mixins"))
+            vals.push(a)
+        }
+        match res {
+            Some(r) => {
+                let rn = str_node(inout p, r)
+                keys.push(sys.lit("$for"))
+                vals.push(rn)
+            }
+            None => {}
+        }
+        ws(inout p)
+        let (mk, mv) = members(inout p, name.copy())?
+        if bytes.eq(ty, sys.lit("structure")) || bytes.eq(ty, sys.lit("union")) {
+            let o = obj(inout p, mk, mv)
+            keys.push(sys.lit("members"))
+            vals.push(o)
+        } else {
+            for k in 0..mk.len() {
+                keys.push(mk[k].copy())
+                vals.push(mv[k])
+            }
+        }
+    } else if bytes.eq(kind, sys.lit("service")) || bytes.eq(kind, sys.lit("resource")) {
+        let mx = mixins(inout p)?
+        if mx.len() > 0 {
+            let a = json.new_array(inout p.d, mx)
+            keys.push(sys.lit("mixins"))
+            vals.push(a)
+        }
+        ws(inout p)
+        if peek(p) != 123 { return Err(fail(p, "expected `{{` opening a service or resource")) }
+        let body = node(inout p)?
+        entity(inout p, body, inout keys, inout vals)
+    } else if bytes.eq(kind, sys.lit("operation")) {
+        let mx = mixins(inout p)?
+        if mx.len() > 0 {
+            let a = json.new_array(inout p.d, mx)
+            keys.push(sys.lit("mixins"))
+            vals.push(a)
+        }
+        ws(inout p)
+        operation(inout p, name.copy(), inout keys, inout vals)?
+    } else {
+        let mut m = String.from("unknown shape type `")
+        m.append(txt(kind))
+        m.push_str("`")
+        return Err(fail_s(p, m))
+    }
+    put_traits(inout p, inout keys, inout vals, traits)
+    let o = obj(inout p, keys, vals)
+    add_shape(inout p, id, o)
+}
+
+fn enum_members(inout p: P, is_string: bool) -> Result[u32, Error] {
+    expect(inout p, 123, "`{{` opening an enum")?
+    let mut keys: List[List[u8]] = List.new()
+    let mut vals: List[u32] = List.new()
+    while true {
+        ws(inout p)
+        if eof(p) { return Err(fail(p, "unclosed enum")) }
+        if peek(p) == 125 {
+            p.i += 1
+            break
+        }
+        let docs = take_docs(inout p)
+        let mut t = traits(inout p)?
+        ws(inout p)
+        let name = ident(inout p)?
+        sp(inout p)
+        let mut has_value = false
+        if peek(p) == 61 {
+            p.i += 1
+            ws(inout p)
+            let v = node(inout p)?
+            t.keys.push(sys.lit("smithy.api#enumValue"))
+            t.vals.push(v)
+            has_value = true
+        }
+        if has_value && !is_string {}
+        add_docs(inout p, inout t, docs)
+        let tg = str_node(inout p, sys.lit("smithy.api#Unit"))
+        let mut mk = List[sys.lit("target")]
+        let mut mv = List[tg]
+        put_traits(inout p, inout mk, inout mv, t)
+        keys.push(name)
+        vals.push(obj(inout p, mk, mv))
+    }
+    Ok(obj(inout p, keys, vals))
+}
+
+/// How a target is spelled in a synthetic collection's name: its name when it is in this
+/// namespace (a synthetic shape is), `_Name` for the prelude's, else its namespace with `_` for
+/// `.`, then `_Name`.
+fn synth_part(p: P, id: List[u8]) -> List[u8] {
+    match bytes.find_byte(id, 35, 0) {
+        Some(k) => {
+            let ns = bytes.slice(id, 0, k)
+            let local = bytes.slice(id, k + 1, id.len())
+            if bytes.eq(ns.copy(), p.ns.copy()) { return local }
+            let mut out: List[u8] = List.new()
+            if !bytes.eq(ns.copy(), sys.lit("smithy.api")) {
+                for c in ns { out.push(if c == 46 { 95 } else { c }) }
+            }
+            out.push(95)
+            bytes.append(inout out, local)
+            out
+        }
+        None => id.copy()
+    }
+}
+
+fn synth_traits(inout p: P) -> u32 {
+    let e = empty_obj(inout p)
+    obj(inout p, List[sys.lit("smithy.api#synthetic")], List[e])
+}
+
+/// A member's target: a shape id, or IDL 2.1's inline `[T]` and `{K: V}`, which define
+/// synthetic list and map shapes in this namespace.
+fn target_ref(inout p: P) -> Result[List[u8], Error] {
+    if peek(p) == 91 {
+        p.i += 1
+        ws(inout p)
+        let inner = target_ref(inout p)?
+        ws(inout p)
+        expect(inout p, 93, "`]` closing an inline list")?
+        let mut name = sys.lit("_SyntheticListOf_")
+        bytes.append(inout name, synth_part(p, inner.copy()))
+        let id = abs_id(p, name.copy())
+        if !known(p, id.copy()) {
+            define(inout p, name)
+            let ty = str_node(inout p, sys.lit("list"))
+            let m = target_node(inout p, inner)
+            let tr = synth_traits(inout p)
+            let o = obj(inout p, List[sys.lit("type"), sys.lit("member"), sys.lit("traits")], List[ty, m, tr])
+            add_shape(inout p, id.copy(), o)?
+        }
+        return Ok(id)
+    }
+    if peek(p) == 123 {
+        p.i += 1
+        ws(inout p)
+        let k = target_ref(inout p)?
+        ws(inout p)
+        expect(inout p, 58, "`:` in an inline map")?
+        ws(inout p)
+        let v = target_ref(inout p)?
+        ws(inout p)
+        expect(inout p, 125, "`}}` closing an inline map")?
+        let mut name = sys.lit("_SyntheticMapOf_")
+        bytes.append(inout name, synth_part(p, k.copy()))
+        bytes.append(inout name, sys.lit("_To__"))
+        bytes.append(inout name, synth_part(p, v.copy()))
+        let id = abs_id(p, name.copy())
+        if !known(p, id.copy()) {
+            define(inout p, name)
+            let ty = str_node(inout p, sys.lit("map"))
+            let kn = target_node(inout p, k)
+            let vn = target_node(inout p, v)
+            let tr = synth_traits(inout p)
+            let o = obj(inout p, List[sys.lit("type"), sys.lit("key"), sys.lit("value"), sys.lit("traits")], List[ty, kn, vn, tr])
+            add_shape(inout p, id.copy(), o)?
+        }
+        return Ok(id)
+    }
+    let raw = shape_id_text(inout p)?
+    Ok(resolve(p, raw))
+}
+
+fn known(p: P, id: List[u8]) -> bool {
+    for s in p.shape_ids {
+        if bytes.eq(s, id) { return true }
+    }
+    false
+}
+
+/// A shape's members block. Elided members (`$name`) carry `"$elided": true` and no target;
+/// assembling the model finds it in the mixins or the `for` resource.
+fn members(inout p: P, owner: List[u8]) -> Result[(List[List[u8]], List[u32]), Error] {
+    expect(inout p, 123, "`{{` opening the members")?
+    let mut keys: List[List[u8]] = List.new()
+    let mut vals: List[u32] = List.new()
+    while true {
+        ws(inout p)
+        if eof(p) { return Err(fail(p, "unclosed members block")) }
+        if peek(p) == 125 {
+            p.i += 1
+            break
+        }
+        let docs = take_docs(inout p)
+        let mut t = traits(inout p)?
+        ws(inout p)
+        // IDL 2.1 member index: `12. name: T`
+        if bytes.is_digit(peek(p)) {
+            let s = p.i
+            while bytes.is_digit(peek(p)) { p.i += 1 }
+            let digits = bytes.slice(p.src, s, p.i)
+            expect(inout p, 46, "`.` after a member index")?
+            ws(inout p)
+            let n = number_text(inout p, digits)?
+            push_trait(inout p, inout t, sys.lit("smithy.protocols#idx"), n)?
+        }
+        let mut mk: List[List[u8]] = List.new()
+        let mut mv: List[u32] = List.new()
+        let name = if peek(p) == 36 {
+            p.i += 1
+            let nm = ident(inout p)?
+            let tv = json.new_bool(inout p.d, true)
+            mk.push(sys.lit("$elided"))
+            mv.push(tv)
+            nm
+        } else {
+            let nm = ident(inout p)?
+            ws(inout p)
+            expect(inout p, 58, "`:` after a member name")?
+            ws(inout p)
+            let tg = target_ref(inout p)?
+            let tn = str_node(inout p, tg)
+            mk.push(sys.lit("target"))
+            mv.push(tn)
+            nm
+        }
+        sp(inout p)
+        if peek(p) == 61 {
+            p.i += 1
+            ws(inout p)
+            let v = node(inout p)?
+            push_trait(inout p, inout t, sys.lit("smithy.api#default"), v)?
+        }
+        add_docs(inout p, inout t, docs)
+        put_traits(inout p, inout mk, inout mv, t)
+        keys.push(name)
+        vals.push(obj(inout p, mk, mv))
+    }
+    let _ = owner
+    Ok((keys, vals))
+}
+
+fn operation(inout p: P, name: List[u8], inout keys: List[List[u8]], inout vals: List[u32]) -> Result[(), Error] {
+    expect(inout p, 123, "`{{` opening an operation")?
+    while true {
+        ws(inout p)
+        if eof(p) { return Err(fail(p, "unclosed operation")) }
+        if peek(p) == 125 {
+            p.i += 1
+            break
+        }
+        let prop = ident(inout p)?
+        ws(inout p)
+        if bytes.eq(prop, sys.lit("input")) || bytes.eq(prop, sys.lit("output")) {
+            let is_in = bytes.eq(prop, sys.lit("input"))
+            let id = if peek(p) == 58 && at(p, 1) == 61 {
+                p.i += 2
+                ws(inout p)
+                let docs = take_docs(inout p)
+                let mut t = traits(inout p)?
+                let res = for_resource(inout p)?
+                let mx = mixins(inout p)?
+                ws(inout p)
+                let mut sname = name.copy()
+                bytes.append(inout sname, if is_in { p.in_suffix.copy() } else { p.out_suffix.copy() })
+                define(inout p, sname.copy())
+                let (mk, mv) = members(inout p, sname.copy())?
+                let tr = if is_in { sys.lit("smithy.api#input") } else { sys.lit("smithy.api#output") }
+                let e = empty_obj(inout p)
+                push_trait(inout p, inout t, tr, e)?
+                add_docs(inout p, inout t, docs)
+                let mut sk: List[List[u8]] = List.new()
+                let mut sv: List[u32] = List.new()
+                let ty = str_node(inout p, sys.lit("structure"))
+                sk.push(sys.lit("type"))
+                sv.push(ty)
+                if mx.len() > 0 {
+                    let a = json.new_array(inout p.d, mx)
+                    sk.push(sys.lit("mixins"))
+                    sv.push(a)
+                }
+                match res {
+                    Some(r) => {
+                        let rn = str_node(inout p, r)
+                        sk.push(sys.lit("$for"))
+                        sv.push(rn)
+                    }
+                    None => {}
+                }
+                let mo = obj(inout p, mk, mv)
+                sk.push(sys.lit("members"))
+                sv.push(mo)
+                put_traits(inout p, inout sk, inout sv, t)
+                let so = obj(inout p, sk, sv)
+                let sid = abs_id(p, sname)
+                add_shape(inout p, sid.copy(), so)?
+                sid
+            } else {
+                expect(inout p, 58, "`:` or `:=` after input or output")?
+                ws(inout p)
+                let raw = shape_id_text(inout p)?
+                resolve(p, raw)
+            }
+            let tn = target_node(inout p, id)
+            keys.push(prop)
+            vals.push(tn)
+        } else if bytes.eq(prop, sys.lit("errors")) {
+            expect(inout p, 58, "`:` after errors")?
+            ws(inout p)
+            expect(inout p, 91, "`[` opening the errors")?
+            let mut items: List[u32] = List.new()
+            while true {
+                ws(inout p)
+                if peek(p) == 93 {
+                    p.i += 1
+                    break
+                }
+                let raw = shape_id_text(inout p)?
+                let id = resolve(p, raw)
+                items.push(target_node(inout p, id))
+            }
+            let a = json.new_array(inout p.d, items)
+            keys.push(prop)
+            vals.push(a)
+        } else {
+            let mut m = String.from("unknown operation property `")
+            m.append(txt(prop))
+            m.push_str("`")
+            return Err(fail_s(p, m))
+        }
+    }
+    Ok(())
+}
+
+/// A service's or resource's body, with its shape references as `{"target": id}`.
+fn entity(inout p: P, body: u32, inout keys: List[List[u8]], inout vals: List[u32]) {
+    let n = json.len(p.d, body)
+    for k in 0..n {
+        let key_node = json.key_at(p.d, body, k).unwrap()
+        let key = json.as_str(p.d, key_node).unwrap_or(List.new())
+        let v = json.val_at(p.d, body, k).unwrap()
+        let list_of = bytes.eq(key, sys.lit("operations")) || bytes.eq(key, sys.lit("resources")) || bytes.eq(key, sys.lit("errors")) || bytes.eq(key, sys.lit("collectionOperations"))
+        let one = bytes.eq(key, sys.lit("create")) || bytes.eq(key, sys.lit("put")) || bytes.eq(key, sys.lit("read")) || bytes.eq(key, sys.lit("update")) || bytes.eq(key, sys.lit("delete")) || bytes.eq(key, sys.lit("list"))
+        let map_of = bytes.eq(key, sys.lit("identifiers")) || bytes.eq(key, sys.lit("properties"))
+        if list_of && json.kind(p.d, v) == json.ARRAY {
+            let mut items: List[u32] = List.new()
+            for j in 0..json.len(p.d, v) {
+                let s = json.as_str(p.d, json.at(p.d, v, j).unwrap()).unwrap_or(List.new())
+                items.push(target_node(inout p, s))
+            }
+            let a = json.new_array(inout p.d, items)
+            keys.push(key)
+            vals.push(a)
+        } else if one && json.kind(p.d, v) == json.STRING {
+            let s = json.as_str(p.d, v).unwrap()
+            let t = target_node(inout p, s)
+            keys.push(key)
+            vals.push(t)
+        } else if map_of && json.kind(p.d, v) == json.OBJECT {
+            let mut mk: List[List[u8]] = List.new()
+            let mut mv: List[u32] = List.new()
+            for j in 0..json.len(p.d, v) {
+                let kk = json.as_str(p.d, json.key_at(p.d, v, j).unwrap()).unwrap_or(List.new())
+                let s = json.as_str(p.d, json.val_at(p.d, v, j).unwrap()).unwrap_or(List.new())
+                mk.push(kk)
+                mv.push(target_node(inout p, s))
+            }
+            let o = obj(inout p, mk, mv)
+            keys.push(key)
+            vals.push(o)
+        } else {
+            keys.push(key)
+            vals.push(v)
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the document
+
+fn finish(inout p: P) -> json.Doc {
+    let mut sk: List[List[u8]] = List.new()
+    let mut sv: List[u32] = List.new()
+    for k in 0..p.shape_ids.len() {
+        sk.push(p.shape_ids[k].copy())
+        sv.push(p.shape_nodes[k])
+    }
+    for a in p.applies {
+        let ty = str_node(inout p, sys.lit("apply"))
+        let tr = obj(inout p, a.keys.copy(), a.vals.copy())
+        let o = obj(inout p, List[sys.lit("type"), sys.lit("traits")], List[ty, tr])
+        // an apply to a shape this file defines stays a separate entry only if that id isn't
+        // taken; smithy.model merges applies either way
+        let mut taken = false
+        for s in sk {
+            if bytes.eq(s, a.id) { taken = true }
+        }
+        if taken {
+            let mut alt = sys.lit("$apply:")
+            bytes.append(inout alt, a.id.copy())
+            sk.push(alt)
+        } else {
+            sk.push(a.id.copy())
+        }
+        sv.push(o)
+    }
+    let shapes = obj(inout p, sk, sv)
+    let meta = obj(inout p, p.meta_k.copy(), p.meta_v.copy())
+    let ver = str_node(inout p, p.version.copy())
+    let root = obj(inout p, List[sys.lit("smithy"), sys.lit("metadata"), sys.lit("shapes")], List[ver, meta, shapes])
+    p.d.root = root
+    p.d.copy()
+}

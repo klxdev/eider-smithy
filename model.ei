@@ -1,0 +1,865 @@
+//! smithy.model: a Smithy model, assembled from JSON AST documents (AWS's api-models-aws files,
+//! `smithy-build` output, or what `smithy.idl` reads from `.smithy` files).
+//!
+//! `assemble(docs, prelude)` merges the documents' shapes and metadata, applies `apply`
+//! statements, and resolves elided members (`$name`) from mixins and `for` resources. Each shape
+//! is a `Shape`: its id, kind, members (in order; a list's `member`, a map's `key` and `value`),
+//! traits, mixins and other properties (an operation's `input`, a service's `operations`, ...).
+//! Trait values and properties are nodes of the model's `doc`. `flatten(m)` copies mixins'
+//! members and traits into the shapes that use them and drops the mixins, which is the view code
+//! generators want. `canonical(m)` writes the model's JSON AST with sorted keys (the prelude
+//! left out), so two models can be compared.
+//!
+//! Merging follows Smithy: a shape defined twice is an error; a trait applied to a shape that has
+//! it already is merged when both values are lists (concatenated) or equal, an error otherwise;
+//! metadata merges the same way.
+
+import core.sys
+import std.bytes
+import std.sort
+import json
+import smithy.idl
+import smithy.prelude
+
+pub type Trait = { id: String, value: u32 }
+
+pub type Member = { name: String, target: String, traits: List[Trait] }
+
+/// A property of a shape other than its members, mixins and traits: its value is a node of the
+/// model's doc (`{"target": id}` for a shape reference, an array of those for a list of them).
+pub type Prop = { key: String, value: u32 }
+
+pub type Shape = { id: String, kind: String, members: List[Member], traits: List[Trait], mixins: List[String], props: List[Prop] }
+
+pub type Model = { doc: json.Doc, shapes: List[Shape], index: Map[String, usize], meta_keys: List[String], meta_vals: List[u32], version: String }
+
+fn txt(b: List[u8]) -> String { String.from_bytes(b).unwrap_or(String.from("?")) }
+
+fn s(x: str) -> String { String.from(x) }
+
+/// A JSON AST document from its text.
+pub fn load_json(text: List[u8]) -> Result[json.Doc, String] {
+    match json.parse(text) {
+        Ok(d) => Ok(d)
+        Err(e) => Err(txt(json.error_text(e)))
+    }
+}
+
+/// A model from `.smithy` files' texts and names.
+pub fn from_idl(files: List[(List[u8], String)], with_prelude: bool) -> Result[Model, String] {
+    let mut docs: List[json.Doc] = List.new()
+    for (src, name) in files {
+        match idl.parse(src, name) {
+            Ok(d) => docs.push(d)
+            Err(e) => return Err(idl.error_text(e))
+        }
+    }
+    assemble(docs, with_prelude)
+}
+
+// ------------------------------------------------------------------ copying nodes
+
+/// Copies node `id` of `src` into `dst`.
+pub fn copy_node(src: json.Doc, id: u32, inout dst: json.Doc) -> u32 {
+    let k = json.kind(src, id)
+    if k == json.NULL { return json.new_null(inout dst) }
+    if k == json.BOOL { return json.new_bool(inout dst, json.as_bool(src, id).unwrap()) }
+    if k == json.NUMBER { return json.new_number(inout dst, json.num_text(src, id).unwrap()).unwrap() }
+    if k == json.STRING { return json.new_string(inout dst, json.as_str(src, id).unwrap()) }
+    if k == json.ARRAY {
+        let mut items: List[u32] = List.new()
+        for i in 0..json.len(src, id) { items.push(copy_node(src, json.at(src, id, i).unwrap(), inout dst)) }
+        return json.new_array(inout dst, items)
+    }
+    let mut keys: List[List[u8]] = List.new()
+    let mut vals: List[u32] = List.new()
+    for i in 0..json.len(src, id) {
+        keys.push(json.as_str(src, json.key_at(src, id, i).unwrap()).unwrap())
+        vals.push(copy_node(src, json.val_at(src, id, i).unwrap(), inout dst))
+    }
+    json.new_object(inout dst, keys, vals)
+}
+
+/// Whether two nodes (of one doc) are equal as JSON values (object keys in any order).
+pub fn same(d: json.Doc, a: u32, b: u32) -> bool {
+    let k = json.kind(d, a)
+    if k != json.kind(d, b) { return false }
+    if k == json.NULL { return true }
+    if k == json.BOOL { return json.as_bool(d, a) == json.as_bool(d, b) }
+    if k == json.NUMBER { return bytes.eq(json.num_text(d, a).unwrap(), json.num_text(d, b).unwrap()) }
+    if k == json.STRING { return bytes.eq(json.as_str(d, a).unwrap(), json.as_str(d, b).unwrap()) }
+    if json.len(d, a) != json.len(d, b) { return false }
+    if k == json.ARRAY {
+        for i in 0..json.len(d, a) {
+            if !same(d, json.at(d, a, i).unwrap(), json.at(d, b, i).unwrap()) { return false }
+        }
+        return true
+    }
+    for i in 0..json.len(d, a) {
+        let key = json.as_str(d, json.key_at(d, a, i).unwrap()).unwrap()
+        match json.get(d, b, key) {
+            Some(v) => { if !same(d, json.val_at(d, a, i).unwrap(), v) { return false } }
+            None => return false
+        }
+    }
+    true
+}
+
+fn get_str(d: json.Doc, id: u32, key: str) -> Option[String] {
+    match json.field(d, id, key) {
+        Some(n) => match json.as_str(d, n) {
+            Some(b) => Some(txt(b))
+            None => None
+        }
+        None => None
+    }
+}
+
+// ------------------------------------------------------------------ assembling
+
+type Pending = { id: String, traits: List[Trait] }
+
+/// Merges trait `t` into `list`: added, or merged with the same trait already there.
+fn merge_trait(inout d: json.Doc, inout list: List[Trait], t: Trait, owner: String) -> Result[(), String] {
+    for i in 0..list.len() {
+        if list[i].id == t.id {
+            let a = list[i].value
+            if json.kind(d, a) == json.ARRAY && json.kind(d, t.value) == json.ARRAY {
+                let mut items: List[u32] = List.new()
+                for k in 0..json.len(d, a) { items.push(json.at(d, a, k).unwrap()) }
+                for k in 0..json.len(d, t.value) { items.push(json.at(d, t.value, k).unwrap()) }
+                list[i] = Trait(t.id.copy(), json.new_array(inout d, items))
+                return Ok(())
+            }
+            if same(d, a, t.value) { return Ok(()) }
+            let mut m = s("conflicting values of trait `")
+            m.append(t.id.copy())
+            m.push_str("` on `")
+            m.append(owner)
+            m.push_str("`")
+            return Err(m)
+        }
+    }
+    list.push(t)
+    Ok(())
+}
+
+fn traits_of(src: json.Doc, node: u32, inout dst: json.Doc) -> List[Trait] {
+    let mut out: List[Trait] = List.new()
+    match json.field(src, node, "traits") {
+        Some(t) => {
+            for i in 0..json.len(src, t) {
+                let k = txt(json.as_str(src, json.key_at(src, t, i).unwrap()).unwrap())
+                out.push(Trait(k, copy_node(src, json.val_at(src, t, i).unwrap(), inout dst)))
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+fn member_of(src: json.Doc, name: String, node: u32, inout dst: json.Doc) -> Member {
+    let target = get_str(src, node, "target").unwrap_or(String.from(""))
+    Member(name, target, traits_of(src, node, inout dst))
+}
+
+/// A shape from its JSON AST object.
+fn shape_of(src: json.Doc, id: String, node: u32, inout dst: json.Doc) -> Shape {
+    let kind = get_str(src, node, "type").unwrap_or(String.from(""))
+    let mut members: List[Member] = List.new()
+    let mut mixins: List[String] = List.new()
+    let mut props: List[Prop] = List.new()
+    for i in 0..json.len(src, node) {
+        let key = txt(json.as_str(src, json.key_at(src, node, i).unwrap()).unwrap())
+        let v = json.val_at(src, node, i).unwrap()
+        if key == s("type") || key == s("traits") { continue }
+        if key == s("members") {
+            for j in 0..json.len(src, v) {
+                let mn = txt(json.as_str(src, json.key_at(src, v, j).unwrap()).unwrap())
+                let mnode = json.val_at(src, v, j).unwrap()
+                let mut m = member_of(src, mn, mnode, inout dst)
+                if json.field(src, mnode, "$elided").is_some() { m.target = String.from("$elided") }
+                members.push(m)
+            }
+            continue
+        }
+        if (key == s("member") && (kind == s("list") || kind == s("set"))) || ((key == s("key") || key == s("value")) && kind == s("map")) {
+            let mut m = member_of(src, key, v, inout dst)
+            if json.field(src, v, "$elided").is_some() { m.target = String.from("$elided") }
+            members.push(m)
+            continue
+        }
+        if key == s("mixins") {
+            for j in 0..json.len(src, v) {
+                match get_str(src, json.at(src, v, j).unwrap(), "target") {
+                    Some(t) => mixins.push(t)
+                    None => {}
+                }
+            }
+            continue
+        }
+        props.push(Prop(key, copy_node(src, v, inout dst)))
+    }
+    Shape(id, kind, members, traits_of(src, node, inout dst), mixins, props)
+}
+
+/// The model of the documents (and of the prelude, when asked).
+pub fn assemble(docs: List[json.Doc], with_prelude: bool) -> Result[Model, String] {
+    let mut all = docs.copy()
+    if with_prelude {
+        match idl.parse(prelude.text(), String.from("prelude.smithy")) {
+            Ok(p) => all.push(p)
+            Err(e) => return Err(idl.error_text(e))
+        }
+    }
+    let mut d = json.new_doc()
+    let mut shapes: List[Shape] = List.new()
+    let mut index: Map[String, usize] = Map.new()
+    let mut pending: List[Pending] = List.new()
+    let mut meta_keys: List[String] = List.new()
+    let mut meta_vals: List[u32] = List.new()
+    let mut version = String.from("2.0")
+    for src in all {
+        let root = src.root
+        match get_str(src, root, "smithy") {
+            Some(v) => { version = v }
+            None => {}
+        }
+        match json.field(src, root, "metadata") {
+            Some(m) => {
+                for i in 0..json.len(src, m) {
+                    let k = txt(json.as_str(src, json.key_at(src, m, i).unwrap()).unwrap())
+                    let v = copy_node(src, json.val_at(src, m, i).unwrap(), inout d)
+                    let mut found = false
+                    for j in 0..meta_keys.len() {
+                        if meta_keys[j] == k {
+                            found = true
+                            let a = meta_vals[j]
+                            if json.kind(d, a) == json.ARRAY && json.kind(d, v) == json.ARRAY {
+                                let mut items: List[u32] = List.new()
+                                for x in 0..json.len(d, a) { items.push(json.at(d, a, x).unwrap()) }
+                                for x in 0..json.len(d, v) { items.push(json.at(d, v, x).unwrap()) }
+                                meta_vals[j] = json.new_array(inout d, items)
+                            } else if !same(d, a, v) {
+                                let mut e = s("conflicting metadata `")
+                                e.append(k.copy())
+                                e.push_str("`")
+                                return Err(e)
+                            }
+                        }
+                    }
+                    if !found {
+                        meta_keys.push(k)
+                        meta_vals.push(v)
+                    }
+                }
+            }
+            None => {}
+        }
+        match json.field(src, root, "shapes") {
+            Some(sh) => {
+                for i in 0..json.len(src, sh) {
+                    let mut id = txt(json.as_str(src, json.key_at(src, sh, i).unwrap()).unwrap())
+                    let node = json.val_at(src, sh, i).unwrap()
+                    if bytes.starts_with(id.bytes(), sys.lit("$apply:")) {
+                        id = txt(bytes.slice(id.bytes(), 7, id.len()))
+                    }
+                    if get_str(src, node, "type") == Some(s("apply")) {
+                        pending.push(Pending(id, traits_of(src, node, inout d)))
+                        continue
+                    }
+                    if index.get(id.copy()).is_some() {
+                        let mut e = s("shape `")
+                        e.append(id)
+                        e.push_str("` is defined more than once")
+                        return Err(e)
+                    }
+                    index.insert(id.copy(), shapes.len())
+                    shapes.push(shape_of(src, id, node, inout d))
+                }
+            }
+            None => {}
+        }
+    }
+    let mut m = Model(d, shapes, index, meta_keys, meta_vals, version)
+    resolve_elided(inout m)?
+    for p in pending { apply(inout m, p)? }
+    // `$for` was only for elided members
+    for i in 0..m.shapes.len() {
+        let mut kept: List[Prop] = List.new()
+        for p in m.shapes[i].props {
+            if p.key != s("$for") { kept.push(p) }
+        }
+        m.shapes[i].props = kept
+    }
+    normalize(inout m)
+    Ok(m)
+}
+
+/// What Smithy's loader fills in, so that a model reads the same from the IDL and from JSON: an
+/// operation's missing input and output are `smithy.api#Unit` (unless it has mixins, which may
+/// give them), empty lists of errors, operations and resources are left out, a string enum's
+/// member that no mixin gives has `enumValue` set to its name, and a trait applied without a
+/// value (`@tags`) to a list-shaped trait is `[]`, not `{}`.
+fn normalize(inout m: Model) {
+    for i in 0..m.shapes.len() {
+        let sh = m.shapes[i].copy()
+        let mut props: List[Prop] = List.new()
+        for p in sh.props {
+            if json.kind(m.doc, p.value) == json.ARRAY && json.len(m.doc, p.value) == 0 { continue }
+            props.push(p)
+        }
+        if sh.kind == s("operation") && sh.mixins.len() == 0 {
+            for key in List["input", "output"] {
+                if prop(sh.copy(), key).is_none() {
+                    let u = json.new_string(inout m.doc, sys.lit("smithy.api#Unit"))
+                    let o = json.new_object(inout m.doc, List[sys.lit("target")], List[u])
+                    props.push(Prop(s(key), o))
+                }
+            }
+        }
+        m.shapes[i].props = props
+        if sh.kind == s("enum") {
+            let from_mixins = inherited(m, sh.copy())
+            for j in 0..sh.members.len() {
+                let mem = sh.members[j].copy()
+                if has_trait(mem.traits.copy(), "smithy.api#enumValue") { continue }
+                let mut mixed = false
+                for x in from_mixins {
+                    if x.name == mem.name { mixed = true }
+                }
+                if mixed { continue }
+                let v = json.new_string(inout m.doc, mem.name.bytes())
+                m.shapes[i].members[j].traits.push(Trait(s("smithy.api#enumValue"), v))
+            }
+        }
+        for j in 0..m.shapes[i].traits.len() {
+            let t = m.shapes[i].traits[j].copy()
+            m.shapes[i].traits[j].value = coerce(inout m, t)
+        }
+        for j in 0..m.shapes[i].members.len() {
+            for k in 0..m.shapes[i].members[j].traits.len() {
+                let t = m.shapes[i].members[j].traits[k].copy()
+                m.shapes[i].members[j].traits[k].value = coerce(inout m, t)
+            }
+        }
+    }
+}
+
+fn coerce(inout m: Model, t: Trait) -> u32 {
+    if json.kind(m.doc, t.value) != json.OBJECT || json.len(m.doc, t.value) != 0 { return t.value }
+    let k = kind(m, t.id.copy())
+    if k == s("list") || k == s("set") { return json.new_array(inout m.doc, List.new()) }
+    t.value
+}
+
+/// The members a shape has through its mixins (transitively), in order.
+fn inherited(m: Model, sh: Shape) -> List[Member] {
+    let mut out: List[Member] = List.new()
+    for mx in sh.mixins {
+        match m.index.get(mx.copy()) {
+            Some(k) => {
+                let ms = m.shapes[k].copy()
+                for x in inherited(m, ms.copy()) { out.push(x) }
+                for x in ms.members { out.push(x) }
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+fn prop(sh: Shape, key: str) -> Option[u32] {
+    for p in sh.props {
+        if p.key == s(key) { return Some(p.value) }
+    }
+    None
+}
+
+/// Elided members: from a mixin, the member stays inherited and its traits become an apply;
+/// from a `for` resource, the member gets the resource's identifier or property's target.
+fn resolve_elided(inout m: Model) -> Result[(), String] {
+    let mut extra: List[Pending] = List.new()
+    for i in 0..m.shapes.len() {
+        let sh = m.shapes[i].copy()
+        let mut keep: List[Member] = List.new()
+        let mut changed = false
+        for mem in sh.members {
+            if mem.target != s("$elided") {
+                keep.push(mem)
+                continue
+            }
+            changed = true
+            let mut found = false
+            for x in inherited(m, sh.copy()) {
+                if x.name == mem.name {
+                    found = true
+                    if mem.traits.len() > 0 {
+                        let mut id = sh.id.copy()
+                        id.push_str("$")
+                        id.append(mem.name.copy())
+                        extra.push(Pending(id, mem.traits.copy()))
+                    }
+                    break
+                }
+            }
+            if found { continue }
+            match prop(sh.copy(), "$for") {
+                Some(r) => {
+                    let rid = txt(json.as_str(m.doc, r).unwrap_or(List.new()))
+                    let mut target = String.from("")
+                    match m.index.get(rid.copy()) {
+                        Some(k) => {
+                            let rs = m.shapes[k].copy()
+                            for key in List["identifiers", "properties"] {
+                                match prop(rs.copy(), key) {
+                                    Some(o) => {
+                                        match json.get(m.doc, o, mem.name.bytes()) {
+                                            Some(t) => { target = get_str(m.doc, t, "target").unwrap_or(String.from("")) }
+                                            None => {}
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                if !target.is_empty() { break }
+                            }
+                        }
+                        None => {}
+                    }
+                    if target.is_empty() {
+                        let mut e = s("elided member `")
+                        e.append(mem.name.copy())
+                        e.push_str("` of `")
+                        e.append(sh.id.copy())
+                        e.push_str("` is in neither its mixins nor its resource")
+                        return Err(e)
+                    }
+                    keep.push(Member(mem.name.copy(), target, mem.traits.copy()))
+                }
+                None => {
+                    let mut e = s("elided member `")
+                    e.append(mem.name.copy())
+                    e.push_str("` of `")
+                    e.append(sh.id.copy())
+                    e.push_str("` has no mixin or resource to come from")
+                    return Err(e)
+                }
+            }
+        }
+        if changed { m.shapes[i].members = keep }
+    }
+    for p in extra { apply(inout m, p)? }
+    Ok(())
+}
+
+/// An `apply`: traits onto a shape or a member. A member a shape inherits from a mixin gets
+/// a local copy that carries the traits.
+fn apply(inout m: Model, p: Pending) -> Result[(), String] {
+    let (root, member) = match bytes.find_byte(p.id.bytes(), 36, 0) {
+        Some(k) => (txt(bytes.slice(p.id.bytes(), 0, k)), Some(txt(bytes.slice(p.id.bytes(), k + 1, p.id.len())))),
+        None => (p.id.copy(), None)
+    }
+    let k = match m.index.get(root.copy()) {
+        Some(x) => x
+        None => {
+            let mut e = s("`apply` to `")
+            e.append(p.id.copy())
+            e.push_str("`, which isn't defined")
+            return Err(e)
+        }
+    }
+    match member {
+        None => {
+            let mut list = m.shapes[k].traits.copy()
+            for t in p.traits { merge_trait(inout m.doc, inout list, t, p.id.copy())? }
+            m.shapes[k].traits = list
+        }
+        Some(name) => {
+            let mut at: Option[usize] = None
+            for j in 0..m.shapes[k].members.len() {
+                if m.shapes[k].members[j].name == name { at = Some(j) }
+            }
+            match at {
+                Some(j) => {
+                    let mut list = m.shapes[k].members[j].traits.copy()
+                    for t in p.traits { merge_trait(inout m.doc, inout list, t, p.id.copy())? }
+                    m.shapes[k].members[j].traits = list
+                }
+                None => {
+                    let sh = m.shapes[k].copy()
+                    let mut base: Option[Member] = None
+                    for x in inherited(m, sh) {
+                        if x.name == name { base = Some(x) }
+                    }
+                    match base {
+                        Some(b) => {
+                            let mut list: List[Trait] = List.new()
+                            for t in p.traits { merge_trait(inout m.doc, inout list, t, p.id.copy())? }
+                            m.shapes[k].members.push(Member(b.name, b.target, list))
+                        }
+                        None => {
+                            let mut e = s("`apply` to `")
+                            e.append(p.id.copy())
+                            e.push_str("`, a member that isn't defined")
+                            return Err(e)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ lookups
+
+/// The shape with this absolute id.
+pub fn shape(m: Model, id: str) -> Option[Shape] {
+    match m.index.get(String.from(id)) {
+        Some(k) => Some(m.shapes[k].copy())
+        None => None
+    }
+}
+
+pub fn shape_s(m: Model, id: String) -> Option[Shape] {
+    match m.index.get(id) {
+        Some(k) => Some(m.shapes[k].copy())
+        None => None
+    }
+}
+
+/// The kind of the shape `id` (`structure`, `string`, ...); the prelude's simple shapes are
+/// known even when the prelude isn't part of the model. Empty if unknown.
+pub fn kind(m: Model, id: String) -> String {
+    match m.index.get(id.copy()) {
+        Some(k) => return m.shapes[k].kind.copy()
+        None => {}
+    }
+    let b = id.bytes()
+    if !bytes.starts_with(b, sys.lit("smithy.api#")) { return String.from("") }
+    let local = txt(bytes.slice(b, 11, b.len()))
+    for n in bytes.split(prelude.lists(), 32) {
+        if bytes.eq(n, local.bytes()) { return String.from("list") }
+    }
+    let mut l = local.bytes()
+    if bytes.starts_with(l, sys.lit("Primitive")) { l = bytes.slice(l, 9, l.len()) }
+    if l.len() == 0 { return String.from("") }
+    if bytes.eq(local.bytes(), sys.lit("Unit")) { return String.from("structure") }
+    if bytes.eq(l, sys.lit("BigInteger")) { return String.from("bigInteger") }
+    if bytes.eq(l, sys.lit("BigDecimal")) { return String.from("bigDecimal") }
+    let mut out = l.copy()
+    if out[0] >= 65 && out[0] <= 90 { out[0] = out[0] + 32 }
+    txt(out)
+}
+
+/// The value of trait `id` in `traits`.
+pub fn trait_of(traits: List[Trait], id: str) -> Option[u32] {
+    for t in traits {
+        if t.id == String.from(id) { return Some(t.value) }
+    }
+    None
+}
+
+pub fn has_trait(traits: List[Trait], id: str) -> bool { trait_of(traits, id).is_some() }
+
+// ------------------------------------------------------------------ flattening
+
+/// The model with every mixin's members and traits copied into the shapes that use it, the
+/// mixins themselves left out, and no shape listing mixins.
+pub fn flatten(m: Model) -> Model {
+    let mut out = m.copy()
+    let mut shapes: List[Shape] = List.new()
+    for sh in m.shapes {
+        if has_trait(sh.traits.copy(), "smithy.api#mixin") { continue }
+        shapes.push(flat_shape(m, sh, inout out.doc))
+    }
+    let mut index: Map[String, usize] = Map.new()
+    for i in 0..shapes.len() { index.insert(shapes[i].id.copy(), i) }
+    out.shapes = shapes
+    out.index = index
+    out
+}
+
+fn flat_shape(m: Model, sh: Shape, inout d: json.Doc) -> Shape {
+    if sh.mixins.len() == 0 { return sh }
+    let mut members: List[Member] = List.new()
+    let mut traits: List[Trait] = List.new()
+    let mut props: List[Prop] = List.new()
+    for mx in sh.mixins {
+        match m.index.get(mx.copy()) {
+            Some(k) => {
+                let f = flat_shape(m, m.shapes[k].copy(), inout d)
+                for p in f.props { merge_prop(inout d, inout props, p) }
+                let local = match trait_of(f.traits.copy(), "smithy.api#mixin") {
+                    Some(v) => match json.field(m.doc, v, "localTraits") {
+                        Some(a) => {
+                            let mut ids: List[String] = List.new()
+                            for i in 0..json.len(m.doc, a) { ids.push(txt(json.as_str(m.doc, json.at(m.doc, a, i).unwrap()).unwrap_or(List.new()))) }
+                            ids
+                        }
+                        None => List.new()
+                    }
+                    None => List.new()
+                }
+                for t in f.traits {
+                    if t.id == s("smithy.api#mixin") { continue }
+                    let mut skip = false
+                    for l in local {
+                        if l == t.id { skip = true }
+                    }
+                    if skip { continue }
+                    let mut replaced = false
+                    for i in 0..traits.len() {
+                        if traits[i].id == t.id {
+                            traits[i] = t.copy()
+                            replaced = true
+                        }
+                    }
+                    if !replaced { traits.push(t) }
+                }
+                for x in f.members { set_member(inout members, x) }
+            }
+            None => {}
+        }
+    }
+    for t in sh.traits {
+        let mut replaced = false
+        for i in 0..traits.len() {
+            if traits[i].id == t.id {
+                traits[i] = t.copy()
+                replaced = true
+            }
+        }
+        if !replaced { traits.push(t) }
+    }
+    for x in sh.members { set_member(inout members, x) }
+    for p in sh.props { merge_prop(inout d, inout props, p) }
+    if sh.kind == s("operation") {
+        for key in List["input", "output"] {
+            let mut has = false
+            for p in props {
+                if p.key == s(key) { has = true }
+            }
+            if !has {
+                let u = json.new_string(inout d, sys.lit("smithy.api#Unit"))
+                let o = json.new_object(inout d, List[sys.lit("target")], List[u])
+                props.push(Prop(s(key), o))
+            }
+        }
+    }
+    Shape(sh.id, sh.kind, members, traits, List.new(), props)
+}
+
+/// A property onto those a shape has from its mixins: lists (errors, operations, ...) join,
+/// the mixin's items first, without repeats; objects (rename, identifiers, ...) merge, the
+/// later key winning; anything else replaces.
+fn merge_prop(inout d: json.Doc, inout props: List[Prop], p: Prop) {
+    for i in 0..props.len() {
+        if props[i].key != p.key { continue }
+        let a = props[i].value
+        let kind = json.kind(d, a)
+        if kind == json.ARRAY && json.kind(d, p.value) == json.ARRAY {
+            let mut items: List[u32] = List.new()
+            for x in 0..json.len(d, a) { items.push(json.at(d, a, x).unwrap()) }
+            for y in 0..json.len(d, p.value) {
+                let v = json.at(d, p.value, y).unwrap()
+                let mut dup = false
+                for x in items {
+                    if same(d, x, v) { dup = true }
+                }
+                if !dup { items.push(v) }
+            }
+            props[i].value = json.new_array(inout d, items)
+        } else if kind == json.OBJECT && json.kind(d, p.value) == json.OBJECT && json.field(d, a, "target").is_none() {
+            let mut keys: List[List[u8]] = List.new()
+            let mut vals: List[u32] = List.new()
+            for x in 0..json.len(d, a) {
+                keys.push(json.as_str(d, json.key_at(d, a, x).unwrap()).unwrap())
+                vals.push(json.val_at(d, a, x).unwrap())
+            }
+            for y in 0..json.len(d, p.value) {
+                let k = json.as_str(d, json.key_at(d, p.value, y).unwrap()).unwrap()
+                let v = json.val_at(d, p.value, y).unwrap()
+                let mut found = false
+                for x in 0..keys.len() {
+                    if bytes.eq(keys[x].copy(), k.copy()) {
+                        vals[x] = v
+                        found = true
+                    }
+                }
+                if !found {
+                    keys.push(k)
+                    vals.push(v)
+                }
+            }
+            props[i].value = json.new_object(inout d, keys, vals)
+        } else {
+            props[i].value = p.value
+        }
+        return
+    }
+    props.push(p)
+}
+
+/// Adds a member, or merges it into the inherited one of that name (its traits win).
+fn set_member(inout members: List[Member], x: Member) {
+    for i in 0..members.len() {
+        if members[i].name == x.name {
+            let mut traits = members[i].traits.copy()
+            for t in x.traits {
+                let mut replaced = false
+                for j in 0..traits.len() {
+                    if traits[j].id == t.id {
+                        traits[j] = t.copy()
+                        replaced = true
+                    }
+                }
+                if !replaced { traits.push(t) }
+            }
+            members[i] = Member(x.name.copy(), x.target.copy(), traits)
+            return
+        }
+    }
+    members.push(x)
+}
+
+// ------------------------------------------------------------------ writing
+
+fn cmp_str(a: String, b: String) -> Ordering { a.compare(b) }
+
+/// Writes node `id` with object keys sorted.
+pub fn write_sorted(inout out: List[u8], d: json.Doc, id: u32) {
+    let k = json.kind(d, id)
+    if k == json.ARRAY {
+        out.push(91)
+        for i in 0..json.len(d, id) {
+            if i > 0 { out.push(44) }
+            write_sorted(inout out, d, json.at(d, id, i).unwrap())
+        }
+        out.push(93)
+        return
+    }
+    if k == json.NUMBER {
+        // 2E+308 and 2e+308 are one number
+        for c in json.num_text(d, id).unwrap_or(List.new()) { out.push(if c == 69 { 101 } else { c }) }
+        return
+    }
+    if k != json.OBJECT {
+        json.write_into(inout out, d, id)
+        return
+    }
+    let mut keys: List[String] = List.new()
+    for i in 0..json.len(d, id) { keys.push(txt(json.as_str(d, json.key_at(d, id, i).unwrap()).unwrap())) }
+    keys = sort.sort_by(keys, cmp_str)
+    out.push(123)
+    let mut first = true
+    for key in keys {
+        if !first { out.push(44) }
+        first = false
+        json.quote_into(inout out, key.bytes())
+        out.push(58)
+        write_sorted(inout out, d, json.get(d, id, key.bytes()).unwrap())
+    }
+    out.push(125)
+}
+
+fn write_traits(inout out: List[u8], d: json.Doc, traits: List[Trait]) {
+    let mut ts = traits.copy()
+    ts = sort.sort_by(ts, |a: Trait, b: Trait| -> Ordering { cmp_str(a.id.copy(), b.id.copy()) })
+    out.push(123)
+    let mut first = true
+    for t in ts {
+        if !first { out.push(44) }
+        first = false
+        json.quote_into(inout out, t.id.bytes())
+        out.push(58)
+        write_sorted(inout out, d, t.value)
+    }
+    out.push(125)
+}
+
+fn write_member(inout out: List[u8], d: json.Doc, x: Member) {
+    out.push(123)
+    json.quote_into(inout out, sys.lit("target"))
+    out.push(58)
+    json.quote_into(inout out, x.target.bytes())
+    if x.traits.len() > 0 {
+        bytes.append(inout out, sys.lit(",\"traits\":"))
+        write_traits(inout out, d, x.traits.copy())
+    }
+    out.push(125)
+}
+
+/// One line per shape (the prelude's left out), sorted by id: `id {shape JSON, keys sorted}`.
+/// Members are sorted by name, so only what the model says, not the order it was written in,
+/// counts.
+pub fn canonical(m: Model) -> List[u8] {
+    let mut shapes = m.shapes.copy()
+    shapes = sort.sort_by(shapes, |a: Shape, b: Shape| -> Ordering { cmp_str(a.id.copy(), b.id.copy()) })
+    let mut out: List[u8] = List.new()
+    for sh in shapes {
+        if bytes.starts_with(sh.id.bytes(), sys.lit("smithy.api#")) { continue }
+        bytes.append(inout out, sh.id.bytes())
+        out.push(32)
+        // keys sorted: members/member/key/value, mixins, props, traits, type
+        let mut parts: List[(String, List[u8])] = List.new()
+        if sh.kind == s("list") || sh.kind == s("map") {
+            for x in sh.members {
+                let mut b: List[u8] = List.new()
+                write_member(inout b, m.doc, x.copy())
+                parts.push((x.name.copy(), b))
+            }
+        } else if sh.members.len() > 0 || sh.kind == s("structure") || sh.kind == s("union") || sh.kind == s("enum") || sh.kind == s("intEnum") {
+            let mut ms = sh.members.copy()
+            ms = sort.sort_by(ms, |a: Member, b: Member| -> Ordering { cmp_str(a.name.copy(), b.name.copy()) })
+            let mut b: List[u8] = List.new()
+            b.push(123)
+            let mut first = true
+            for x in ms {
+                if !first { b.push(44) }
+                first = false
+                json.quote_into(inout b, x.name.bytes())
+                b.push(58)
+                write_member(inout b, m.doc, x)
+            }
+            b.push(125)
+            parts.push((s("members"), b))
+        }
+        if sh.mixins.len() > 0 {
+            let mut b: List[u8] = List.new()
+            b.push(91)
+            for i in 0..sh.mixins.len() {
+                if i > 0 { b.push(44) }
+                bytes.append(inout b, sys.lit("{{\"target\":"))
+                json.quote_into(inout b, sh.mixins[i].bytes())
+                b.push(125)
+            }
+            b.push(93)
+            parts.push((s("mixins"), b))
+        }
+        for p in sh.props {
+            let mut b: List[u8] = List.new()
+            write_sorted(inout b, m.doc, p.value)
+            parts.push((p.key.copy(), b))
+        }
+        if sh.traits.len() > 0 {
+            let mut b: List[u8] = List.new()
+            write_traits(inout b, m.doc, sh.traits.copy())
+            parts.push((s("traits"), b))
+        }
+        let mut tb: List[u8] = List.new()
+        json.quote_into(inout tb, sh.kind.bytes())
+        parts.push((s("type"), tb))
+        parts = sort.sort_by(parts, |a: (String, List[u8]), b: (String, List[u8])| -> Ordering { cmp_str(a.0.copy(), b.0.copy()) })
+        out.push(123)
+        for i in 0..parts.len() {
+            if i > 0 { out.push(44) }
+            json.quote_into(inout out, parts[i].0.bytes())
+            out.push(58)
+            bytes.append(inout out, parts[i].1.copy())
+        }
+        out.push(125)
+        out.push(10)
+    }
+    out
+}
