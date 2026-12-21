@@ -1,0 +1,158 @@
+{
+    "smithy": "2",
+    "metadata": {},
+    "shapes": {
+        "example.echo#EchoA": {
+            "type": "service",
+            "operations": [
+                {
+                    "target": "example.echo#Ping"
+                }
+            ],
+            "traits": {
+                "aws.protocols#awsJson1_1": {},
+                "smithy.api#documentation": "A service the fixture doesn't generate: smithy-gen takes the one --service names."
+            }
+        },
+        "example.echo#EchoB": {
+            "type": "service",
+            "version": "1",
+            "operations": [
+                {
+                    "target": "example.echo#Echo"
+                },
+                {
+                    "target": "example.echo#Ping"
+                }
+            ],
+            "traits": {
+                "aws.protocols#restJson1": {},
+                "smithy.api#documentation": "Echo: no aws.api#service and no endpoint rules (as Smithy's protocol test services)."
+            }
+        },
+        "example.echo#EchoInput": {
+            "type": "structure",
+            "members": {
+                "id": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#required": {},
+                        "smithy.api#httpLabel": {}
+                    }
+                },
+                "color": {
+                    "target": "smithy.api#String",
+                    "traits": {
+                        "smithy.api#httpQuery": "color"
+                    }
+                },
+                "params": {
+                    "target": "example.echo#MultiMap",
+                    "traits": {
+                        "smithy.api#httpQueryParams": {}
+                    }
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.echo#EchoOutput": {
+            "type": "structure",
+            "members": {
+                "value": {
+                    "target": "example.echo#Value"
+                }
+            },
+            "traits": {
+                "smithy.api#output": {}
+            }
+        },
+        "example.echo#Echo": {
+            "type": "operation",
+            "input": {
+                "target": "example.echo#EchoInput"
+            },
+            "output": {
+                "target": "example.echo#EchoOutput"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "GET",
+                    "uri": "/echo/{id}"
+                },
+                "smithy.api#readonly": {}
+            }
+        },
+        "example.echo#PingInput": {
+            "type": "structure",
+            "members": {
+                "extra": {
+                    "target": "example.echo#StringMap",
+                    "traits": {
+                        "smithy.api#httpQueryParams": {}
+                    }
+                },
+                "more": {
+                    "target": "example.echo#MultiMap",
+                    "traits": {
+                        "smithy.api#httpQueryParams": {}
+                    }
+                },
+                "mode": {
+                    "target": "example.echo#Value"
+                }
+            },
+            "traits": {
+                "smithy.api#input": {}
+            }
+        },
+        "example.echo#Ping": {
+            "type": "operation",
+            "input": {
+                "target": "example.echo#PingInput"
+            },
+            "traits": {
+                "smithy.api#http": {
+                    "method": "POST",
+                    "uri": "/ping"
+                }
+            }
+        },
+        "example.echo#Value": {
+            "type": "union",
+            "members": {
+                "text": {
+                    "target": "smithy.api#String"
+                },
+                "nothing": {
+                    "target": "smithy.api#Unit"
+                }
+            }
+        },
+        "example.echo#StringMap": {
+            "type": "map",
+            "key": {
+                "target": "smithy.api#String"
+            },
+            "value": {
+                "target": "smithy.api#String"
+            }
+        },
+        "example.echo#MultiMap": {
+            "type": "map",
+            "key": {
+                "target": "smithy.api#String"
+            },
+            "value": {
+                "target": "example.echo#StringList"
+            }
+        },
+        "example.echo#StringList": {
+            "type": "list",
+            "member": {
+                "target": "smithy.api#String"
+            }
+        }
+    }
+}

@@ -16,3 +16,6 @@ Needs Eider 0.10.3 or newer (`smithy.rules` uses `std.regex`).
 - `smithy.cbor`: CBOR reader and writer for rpcv2Cbor (#4).
 - `smithy.client.Request`: `host_prefix` and `compress`; `smithy.codec`: `md5_b64`,
   `header_list_plain`, `split_http_dates`, `by_key` (#5).
+- `smithy-gen` (`tools/smithy-gen/`): the code generator as an Eider program, a port of
+  eider-aws's `scripts/codegen.py` that writes the same modules byte for byte for the 11
+  services eider-aws ships (`scripts/gen-check.sh`), from JSON AST or `.smithy` models (#3).

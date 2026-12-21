@@ -1,0 +1,17 @@
+[package]
+name = "smithy_gen"
+version = "0.10.0"
+eider = ">=0.10.3, <0.11"
+main = "main.ei"
+description = "smithy-gen: Eider client modules from Smithy models (eider-smithy's code generator)"
+
+# the model (smithy.model, smithy.idl); smithy's own dependency on http is granted what
+# smithy's modules use, as eider-aws grants it
+[deps.smithy]
+path = "../.."
+uses = ["clock", "io"]
+
+# JSON AST documents; json is pure, so it is granted nothing
+[deps.json]
+git = "https://github.com/klxdev/eider-json.git"
+version = "0.10.0"

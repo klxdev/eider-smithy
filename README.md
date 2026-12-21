@@ -17,6 +17,39 @@ The plan and its issues are in [#7](https://github.com/klxdev/eider-smithy/issue
 | `smithy.cbor` | CBOR (RFC 8949) reader and writer, for rpcv2Cbor |
 | `smithy.codec` | the encodings the protocols share: timestamps, numbers, blobs, JSON members, query forms, REST labels and headers |
 
+## smithy-gen
+
+`tools/smithy-gen/` is the code generator, an Eider program (a package of its own,
+`smithy_gen`; `sh scripts/build.sh` builds it as `target/bin/smithy-gen`). It reads models with
+`smithy.model` (JSON AST, or `.smithy` files through `smithy.idl`) and writes one Eider client
+module per service: a type per structure and union with its constructor, the protocol's
+serializers and deserializers (awsJson1_0, awsJson1_1, awsQuery, restJson1, restXml), a function
+per operation, `<op>_pages` for paginated operations and `wait_<name>` for waiters.
+
+```sh
+target/bin/smithy-gen aws <api-models-aws checkout> [-o dir] [service ...]
+target/bin/smithy-gen model --module <name> [--dir <models dir>] [--service <shape id>] \
+    [--header <file>] [-o out.ei] <file.json|file.smithy> ...
+```
+
+`aws` writes eider-aws's 11 service modules (`sts.ei`, `dynamodb.ei`, ..., or the model
+directories named) to `dir`; `model` writes the module for one service of the given files.
+`gen.ei` is the protocol-independent core; `aws.ei` is the AWS layer: the module's header and
+imports (`aws.client` as the SigV4 runtime, `aws.partitions`), `Client` and `new`, the
+protocol and signing name from the `aws.*` traits, S3's bucket in the host, and the endpoint
+rule set as `RULES`. A generator for other Smithy services is another such layer over the
+same core (`gen.Options`: the protocol, the call that sends a request, whether AWS's traits
+count).
+
+It is a port of eider-aws's `scripts/codegen.py` and writes the same text, byte for byte:
+
+- `sh scripts/gen-check.sh [api-models-aws checkout] [eider-aws checkout]` generates the 11
+  services and compares each with eider-aws's committed module (`git show HEAD:<module>.ei`;
+  the models are fetched into `target/api-models-aws` at the pinned commit when not given, and
+  eider-aws defaults to `../eider-aws`). The generation takes about 0.2 s.
+- `scripts/test.sh` checks the fixtures in `tools/smithy-gen/tests` offline: each model, as IDL
+  and as JSON AST, gives the module codegen.py writes for it (the `.ei` next to it).
+
 ## Using it
 
 It needs Eider 0.10.3 or newer (`eider = ">=0.10.3, <0.11"`): `smithy.rules` matches region
@@ -46,6 +79,7 @@ uses = ["clock", "fs", "io", "net", "threads"]
 ## Developing
 
 ```sh
-sh scripts/build.sh     # fetch the dependencies, check every module
-sh scripts/test.sh      # build, then run tests/*.ei against their .out files
+sh scripts/build.sh     # fetch the dependencies, check every module, build target/bin/smithy-gen
+sh scripts/test.sh      # build, then run tests/*.ei against their .out files, and smithy-gen's fixtures
+sh scripts/gen-check.sh # smithy-gen's output against eider-aws's 11 generated modules
 ```

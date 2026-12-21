@@ -5,14 +5,14 @@
 #
 # The toolchain, its version check and the local overrides of the dependencies are
 # scripts/env.sh's: EIDER_TOOLCHAIN, else the one `eider` picks; EIDER_PKG_OVERRIDE, EIDER_<NAME>.
-# Writes eider.lock here and in each package under examples/ (`eider-pkg fetch`; a library
+# Writes eider.lock here and in each package under examples/ and tools/ (`eider-pkg fetch`; a library
 # doesn't commit its lock), then `eiderc check`s a program importing every module (a module
 # can't be checked as a program of its own). Exit 2: no usable toolchain.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd -P)
 . "$here/scripts/env.sh"
 mkdir -p "$here/target"
-for p in "$here" "$here"/examples/*; do
+for p in "$here" "$here"/examples/* "$here"/tools/*; do
   [ -f "$p/eider.toml" ] || continue
   grep -q '^\[deps\.' "$p/eider.toml" || continue
   if ! eider_pkg -C "$p" fetch > "$here/target/fetch.log" 2>&1; then
@@ -30,4 +30,10 @@ for f in "$here"/*.ei; do
 done
 printf '\nfn main() {}\n' >> "$probe"
 ei check "$probe" > "$here/target/check.log" 2>&1 || { echo "FAIL eiderc check (every module: $probe)"; cat "$here/target/check.log"; exit 1; }
+# the generator: target/bin/smithy-gen (tools/smithy-gen/, a package of its own); target/core and
+# target/std link the toolchain's
+mkdir -p "$here/target/bin"
+ln -sfn "$toolchain/core" "$here/target/core"
+ln -sfn "$toolchain/std" "$here/target/std"
+ei build "$here/tools/smithy-gen/main.ei" -o "$here/target/bin/smithy-gen" > "$here/target/smithy-gen.log" 2>&1 || { echo "FAIL eiderc build (tools/smithy-gen/main.ei)"; cat "$here/target/smithy-gen.log"; exit 1; }
 echo "built eider-smithy $mine (Eider $theirs at $toolchain; $chosen)"

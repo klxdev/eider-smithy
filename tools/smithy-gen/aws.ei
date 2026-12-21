@@ -1,0 +1,137 @@
+//! smithy_gen.aws: the AWS layer of the generator. It reads what is AWS's in a service's
+//! model (the `aws.protocols#...` protocol, `aws.api#service`'s sdkId and endpointPrefix,
+//! `aws.auth#sigv4`'s signing name, S3's bucket in the host) and writes what wraps
+//! `gen.body`: the modname's doc, its imports (`aws.client` as the runtime that signs with
+//! SigV4, `aws.partitions` for the partitions the endpoint rules read), the `Client` type
+//! and `new(cfg)`, and the endpoint rule set as `RULES`. The output is the same, byte for
+//! byte, as eider-aws's scripts/codegen.py.
+
+import core.sys
+import json
+import smithy.model
+import smithy_gen.gen
+
+/// The api-models-aws commit eider-aws's modules are generated from (named in their header).
+pub const MODELS_PIN: str = "fb6d69ae26df239994b063525a94519af8ef1392"
+
+/// The services eider-aws ships: (model directory, modname name).
+pub fn services() -> List[(String, String)] {
+    let mut out: List[(String, String)] = List.new()
+    for (d, m) in [("sts", "sts"), ("dynamodb", "dynamodb"), ("sqs", "sqs"), ("sns", "sns"), ("s3", "s3"),
+                   ("kms", "kms"), ("secrets-manager", "secretsmanager"), ("ssm", "ssm"),
+                   ("cloudwatch-logs", "logs"), ("eventbridge", "eventbridge"), ("lambda", "lambda_")] {
+        out.push((String.from(d), String.from(m)))
+    }
+    out
+}
+
+fn s(x: str) -> String { String.from(x) }
+
+fn protocol(traits: List[model.Trait]) -> Option[String] {
+    if model.has_trait(traits.copy(), "aws.protocols#awsJson1_0") { return Some(s("AwsJson1_0")) }
+    if model.has_trait(traits.copy(), "aws.protocols#awsJson1_1") { return Some(s("AwsJson1_1")) }
+    if model.has_trait(traits.copy(), "aws.protocols#restJson1") { return Some(s("RestJson1")) }
+    if model.has_trait(traits.copy(), "aws.protocols#awsQuery") { return Some(s("AwsQuery")) }
+    if model.has_trait(traits.copy(), "aws.protocols#restXml") { return Some(s("RestXml")) }
+    None
+}
+
+/// A generated modname: its text and its number of operations.
+pub type Module = { text: String, ops: usize }
+
+/// The rules of a service that has none (Smithy's protocol test services): its endpoint is
+/// the configured one (`with_endpoint`, AWS_ENDPOINT_URL...). As codegen.py's
+/// ENDPOINT_ONLY_RULES, written as json.dumps writes it.
+const ENDPOINT_ONLY_RULES: str = r#"{"version":"1.0","parameters":{"Region":{"type":"String","builtIn":"AWS::Region"},"UseFIPS":{"type":"Boolean","builtIn":"AWS::UseFIPS","required":true,"default":false},"UseDualStack":{"type":"Boolean","builtIn":"AWS::UseDualStack","required":true,"default":false},"Endpoint":{"type":"String","builtIn":"SDK::Endpoint"}},"rules":[{"conditions":[{"fn":"isSet","argv":[{"ref":"Endpoint"}]}],"endpoint":{"url":{"ref":"Endpoint"}},"type":"endpoint"},{"conditions":[],"error":"this service has no endpoint rules: configure an endpoint","type":"error"}]}"#
+
+/// What to generate: the module's name (`aws.<name>`), the model's directory in api-models-aws
+/// (named in the header), the service (None: the model's first), and the module's `//!` lines
+/// in place of the api-models-aws ones (None: those).
+pub type Target = { name: String, model_dir: String, service: Option[String], header: Option[List[String]] }
+
+pub fn target(name: String, model_dir: String) -> Target { Target(name, model_dir, None, None) }
+
+/// The module for the target's service.
+pub fn generate(m: model.Model, tg: Target) -> Result[Module, String] {
+    let modname = tg.name.copy()
+    let model_dir = tg.model_dir.copy()
+    let svc_id = match tg.service {
+        Some(x) => x.copy()
+        None => match gen.first_service(m) {
+            Some(x) => x
+            None => return Err(s("the model has no service"))
+        }
+    }
+    let traits = match model.shape_s(m, svc_id.copy()) {
+        Some(sh) => sh.traits.copy()
+        None => {
+            let mut e = s("no shape ")
+            e.append(svc_id.copy())
+            return Err(e)
+        }
+    }
+    let proto = match protocol(traits.copy()) {
+        Some(p) => p
+        None => {
+            let mut e = s("unknown protocol for ")
+            e.append(svc_id)
+            return Err(e)
+        }
+    }
+    let d = m.doc
+    let (sdk_id, prefix) = match model.trait_of(traits.copy(), "aws.api#service") {
+        Some(api) => (gen.field_str(d, api, "sdkId").unwrap_or(String.from("")), gen.field_str(d, api, "endpointPrefix").unwrap_or(String.from(""))),
+        None => (gen.local(svc_id.copy()), String.from(""))
+    }
+    let signing = match model.trait_of(traits.copy(), "aws.auth#sigv4") {
+        Some(v) => gen.field_str(d, v, "name").unwrap_or(prefix.copy())
+        None => prefix.copy()
+    }
+    let is_s3 = sdk_id == s("S3")
+    let opts = gen.Options(proto.copy(), s("runtime.invoke(c.cfg, c.svc, req)"), true, is_s3)
+    let g = gen.new_gen(m, svc_id.copy(), opts)?
+    let title = gen.trait_str(g, traits.copy(), "smithy.api#title").unwrap_or(sdk_id.copy())
+    let n = gen.op_count(g)
+    let pin = String.from(MODELS_PIN).slice(0, 12)
+    let mut o = String.from("")
+    match tg.header {
+        Some(lines) => {
+            for l in lines {
+                o.append(l.copy())
+                o.push_str("\n")
+            }
+        }
+        None => {
+            o.append("//! aws.{modname}: {title} (generated from the Smithy model; {n} operations).\n")
+            o.push_str("//!\n")
+            o.append("//! Generated by scripts/codegen.py from api-models-aws {pin} (models/{model_dir}): do not edit.\n")
+        }
+    }
+    o.push_str("\n")
+    for line in ["import core.sys", "import std.bytes", "import std.time", "import http", "import json",
+                 "import smithy.client", "import smithy.codec", "import smithy.rules as endpoints", "import smithy.xml",
+                 "import aws.client as runtime", "import aws.partitions"] {
+        o.push_str(line)
+        o.push_str("\n")
+    }
+    o.push_str("\n")
+    o.append("/// A {sdk_id} client: the shared configuration and the service's endpoint rules.\n")
+    o.push_str(r"pub type Client = { cfg: runtime.Config, svc: runtime.Service }" "\n")
+    o.push_str("\n")
+    o.push_str("/// A client with the settings in `cfg`.\n")
+    o.push_str(r"pub fn new(cfg: runtime.Config) -> Result[Client, String] {" "\n")
+    o.push_str("    let rules = partitions.ruleset(sys.lit(RULES))?\n")
+    let flag = if is_s3 { "true" } else { "false" }
+    o.append("    Ok(Client(cfg, runtime.Service(String.from({gen.ei_str(sdk_id.copy())}), String.from({gen.ei_str(signing)}), client.{proto}, String.from({gen.ei_str(g.version.copy())}), rules, String.from({gen.ei_str(gen.local(svc_id.copy()))}), {flag})))\n")
+    o.push_str(r"}" "\n")
+    o.push_str("\n")
+    gen.body(g, inout o)
+    let mut rj: List[u8] = List.new()
+    match model.trait_of(traits.copy(), "smithy.rules#endpointRuleSet") {
+        Some(rules) => gen.py_dumps(inout rj, g.m.doc, rules)
+        None => { rj = sys.lit(ENDPOINT_ONLY_RULES) }
+    }
+    let rtext = gen.ei_str(String.from_bytes(rj).unwrap_or(String.from("")))
+    o.append("const RULES: str = {rtext}\n")
+    Ok(Module(o, n))
+}

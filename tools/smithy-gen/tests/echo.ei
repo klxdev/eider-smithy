@@ -1,0 +1,176 @@
+//! echo: a fixture (header from --header).
+//!
+//! Two lines of it.
+
+import core.sys
+import std.bytes
+import std.time
+import http
+import json
+import smithy.client
+import smithy.codec
+import smithy.rules as endpoints
+import smithy.xml
+import aws.client as runtime
+import aws.partitions
+
+/// A EchoB client: the shared configuration and the service's endpoint rules.
+pub type Client = { cfg: runtime.Config, svc: runtime.Service }
+
+/// A client with the settings in `cfg`.
+pub fn new(cfg: runtime.Config) -> Result[Client, String] {
+    let rules = partitions.ruleset(sys.lit(RULES))?
+    Ok(Client(cfg, runtime.Service(String.from("EchoB"), String.from(""), client.RestJson1, String.from("1"), rules, String.from("EchoB"), false)))
+}
+
+pub type EchoInput = { id: String, color: Option[String], params: Map[String, List[String]] }
+
+pub type ValueShape = | ValueShape_text(v: String) | ValueShape_nothing | ValueShape_Unknown(name: String)
+
+pub type EchoOutput = { value: Option[ValueShape] }
+
+pub type PingInput = { extra: Map[String, String], more: Map[String, List[String]], mode: Option[ValueShape] }
+
+/// A EchoInput with its required members, the others unset.
+pub fn new_echo_input(id: String) -> EchoInput { EchoInput(id, None, Map.deterministic()) }
+
+fn zero_EchoInput() -> EchoInput { EchoInput(String.from(""), None, Map.deterministic()) }
+
+/// A EchoOutput with its required members, the others unset.
+pub fn new_echo_output() -> EchoOutput { EchoOutput(None) }
+
+fn zero_EchoOutput() -> EchoOutput { EchoOutput(None) }
+
+/// A PingInput with its required members, the others unset.
+pub fn new_ping_input() -> PingInput { PingInput(Map.deterministic(), Map.deterministic(), None) }
+
+fn zero_PingInput() -> PingInput { PingInput(Map.deterministic(), Map.deterministic(), None) }
+
+fn js_CStringList(inout w: json.Writer, v: List[String]) {
+    w.begin_array()
+    for x in v {
+        w.string(x.bytes())
+    }
+    w.end_array()
+}
+
+fn js_CMultiMap(inout w: json.Writer, v: Map[String, List[String]]) {
+    w.begin_object()
+    for (k, x) in v.entries() {
+        w.key(k.bytes())
+        js_CStringList(inout w, x)
+    }
+    w.end_object()
+}
+
+fn js_EchoInput(inout w: json.Writer, v: EchoInput) {
+    w.begin_object()
+    w.end_object()
+}
+
+fn js_ValueShape(inout w: json.Writer, v: ValueShape) {
+    w.begin_object()
+    match v {
+        ValueShape_text(x) => {
+            w.key(sys.lit("text"))
+            w.string(x.bytes())
+        }
+        ValueShape_nothing => {
+            w.key(sys.lit("nothing"))
+            w.begin_object()
+            w.end_object()
+        }
+        ValueShape_Unknown(_) => {}
+    }
+    w.end_object()
+}
+
+fn jd_ValueShape(d: json.Doc, id: u32) -> ValueShape {
+    match codec.member(d, id, "text") {
+        Some(n) => return ValueShape_text(codec.j_string(d, n))
+        None => {}
+    }
+    match codec.member(d, id, "nothing") {
+        Some(_) => return ValueShape_nothing
+        None => {}
+    }
+    if json.len(d, id) > 0 {
+        match json.as_str(d, json.key_at(d, id, 0).unwrap()) {
+            Some(k) => return ValueShape_Unknown(String.from_bytes(k).unwrap_or(String.from("")))
+            None => {}
+        }
+    }
+    ValueShape_Unknown(String.from(""))
+}
+
+fn jd_EchoOutput(d: json.Doc, id: u32) -> EchoOutput {
+    EchoOutput(
+        match codec.member(d, id, "value") { Some(n) => Some(jd_ValueShape(d, n)), None => None }
+    )
+}
+
+fn js_CStringMap(inout w: json.Writer, v: Map[String, String]) {
+    w.begin_object()
+    for (k, x) in v.entries() {
+        w.key(k.bytes())
+        w.string(x.bytes())
+    }
+    w.end_object()
+}
+
+fn js_PingInput(inout w: json.Writer, v: PingInput) {
+    w.begin_object()
+    match v.mode {
+        Some(x) => {
+            w.key(sys.lit("mode"))
+            js_ValueShape(inout w, x)
+        }
+        None => {}
+    }
+    w.end_object()
+}
+
+pub fn echo(c: Client, input: EchoInput) -> Result[EchoOutput, client.Error] uses net, io, clock, threads, fs {
+    let mut req = client.request("Echo")
+    req.method = String.from("GET")
+    let mut path = String.from("")
+    path.push_str("/echo/")
+    path.append(codec.label(input.id.copy(), false))
+    req.path = path
+    match input.color {
+        Some(x) => req.query.push(codec.query_pair(String.from("color"), x.copy()))
+        None => {}
+    }
+    for (k, x) in input.params.entries() {
+        if k == String.from("color") { continue }
+        for y in x { req.query.push(codec.query_pair(k.copy(), y.copy())) }
+    }
+    let resp = runtime.invoke(c.cfg, c.svc, req)?
+    let d = match codec.j_parse(resp.body.copy()) {
+        Ok(x) => x
+        Err(m) => return Err(client.Decode(m))
+    }
+    let mut out = jd_EchoOutput(d, d.root)
+    Ok(out)
+}
+
+pub fn ping(c: Client, input: PingInput) -> Result[(), client.Error] uses net, io, clock, threads, fs {
+    let mut req = client.request("Ping")
+    req.method = String.from("POST")
+    let mut path = String.from("")
+    path.push_str("/ping")
+    req.path = path
+    for (k, x) in input.extra.entries() { req.query.push(codec.query_pair(k.copy(), x.copy())) }
+    for (k, x) in input.more.entries() {
+        for y in x { req.query.push(codec.query_pair(k.copy(), y.copy())) }
+    }
+    let mut w = json.writer()
+    js_PingInput(inout w, input)
+    req.body = w.out
+    req.header("Content-Type", sys.lit("application/json"))
+    let resp = runtime.invoke(c.cfg, c.svc, req)?
+    let _unused = resp.status
+    Ok(())
+}
+
+const RULES: str = "{{\"version\":\"1.0\",\"parameters\":{{\"Region\":{{\"type\":\"String\",\"builtIn\":\"AWS::Region\"}},\"UseFIPS\":{{\"type\":\"Boolean\",\"builtIn\":\"AWS::UseFIPS\",\"required\":true,\"default\":false}},\"UseDualStack\":{{\"type\":\"Boolean\",\"builtIn\":\"AWS::UseDualStack\",\"required\":true,\"default\":false}},\"Endpoint\":{{\"type\":\"String\",\"builtIn\":\"SDK::Endpoint\"}}}},\"rules\":[{{\"conditions\":[{{\"fn\":\"isSet\",\"argv\":[{{\"ref\":\"Endpoint\"}}]}}],\"endpoint\":{{\"url\":{{\"ref\":\"Endpoint\"}}}},\"type\":\"endpoint\"}},{{\"conditions\":[],\"error\":\"this service has no endpoint rules: configure an endpoint\",\"type\":\"error\"}}]}}"
