@@ -1,6 +1,7 @@
 // aws.codec and aws.client's error reading, against values computed independently
 // (Python's zlib, email.utils and datetime).
 import core.sys
+import std.encoding
 import std.strings
 import std.time
 import http
@@ -77,4 +78,6 @@ fn main() uses io {
     say("md5 alphabet", codec.md5_b64(sys.lit("abcdefghijklmnopqrstuvwxyz")))
     say("md5 80 digits", codec.md5_b64(sys.lit("12345678901234567890123456789012345678901234567890123456789012345678901234567890")))
     say("http dates", strings.join(codec.split_http_dates(sys.lit("Mon, 16 Dec 2019 23:48:18 GMT, Tue, 17 Dec 2019 00:00:00 GMT")), "|"))
+    // rpcv2Cbor: {"__type": "smithy.example#ThrottlingError", "message": "slow"}
+    say("cbor error", client.error_text(client.error_of(client.RpcV2Cbor, 429, none.copy(), encoding.unhex(sys.lit("a2665f5f74797065781e736d697468792e6578616d706c65235468726f74746c696e674572726f72676d65737361676564736c6f77")).unwrap())))
 }

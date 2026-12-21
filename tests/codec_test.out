@@ -41,3 +41,4 @@ md5 abc: kAFQmDzST7DWlj99KOF/cg==
 md5 alphabet: w/zT12GS5AB9+0lsymfhOw==
 md5 80 digits: V+30oivjyVWsSdouIQe2eg==
 http dates: Mon, 16 Dec 2019 23:48:18 GMT|Tue, 17 Dec 2019 00:00:00 GMT
+cbor error: ThrottlingError: slow (HTTP 429)

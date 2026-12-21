@@ -10,6 +10,7 @@ import std.random
 import std.time
 import http
 import json
+import smithy.cbor
 import smithy.rules
 import smithy.xml
 
@@ -227,7 +228,25 @@ pub fn error_of(p: Protocol, status: i32, hs: List[http.Header], body: List[u8])
                 Err(_) => {}
             }
         }
-        RpcV2Cbor => {}
+        RpcV2Cbor => {
+            // a CBOR map: `__type` (a shape id, maybe absolute) and `message`/`Message`
+            match cbor.parse(body.copy()) {
+                Ok(d) => {
+                    match cbor.get(d, d.root, "__type") {
+                        Some(t) => { code = sanitize_code(cbor.data(d, t)) }
+                        None => {}
+                    }
+                    match cbor.get(d, d.root, "message") {
+                        Some(m) => { msg = cbor.text(d, m) }
+                        None => match cbor.get(d, d.root, "Message") {
+                            Some(m) => { msg = cbor.text(d, m) }
+                            None => {}
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+        }
         AwsQuery | RestXml | Ec2Query => {
             match xml.parse(body.copy()) {
                 Ok(d) => {
