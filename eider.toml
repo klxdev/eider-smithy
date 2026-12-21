@@ -1,0 +1,19 @@
+[package]
+name = "smithy"
+version = "0.10.0"
+# the 0.10 series from 0.10.3 on: smithy.rules matches region patterns with std.regex (new in
+# 0.10.2), and 0.10.3 is the first that reads a patch floor (README, "Using it")
+eider = ">=0.10.3, <0.11"
+description = "Smithy for Eider: the model, the wire protocols, endpoint rules, and client and server code generation"
+
+# JSON documents: the model's JSON AST, the JSON protocols and rule sets; json is pure, so it is
+# granted nothing
+[deps.json]
+git = "https://github.com/klxdev/eider-json.git"
+version = "0.10.0"
+
+# HTTP headers, the client pool and the server the generated code runs on
+[deps.http]
+git = "https://github.com/klxdev/eider-http.git"
+version = "0.10.0"
+uses = ["clock", "fs", "io", "net", "threads"]
