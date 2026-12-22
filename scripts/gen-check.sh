@@ -1,8 +1,8 @@
 #!/bin/sh
 # smithy-gen against eider-aws: generates the 11 service modules eider-aws ships, and its
-# protocol test clients (tests/protocol/{json10,json11,query,restjson,restxml}.ei), and
-# compares each, byte for byte, with eider-aws's committed file (which eider-aws's
-# scripts/codegen.py and scripts/protocol-suite.py wrote from the same models):
+# protocol test clients (tests/protocol/{json10,json11,query,restjson,restxml}.ei) and test
+# programs (tests/protocol_<module>_test.ei and .out), and compares each, byte for byte,
+# with eider-aws's committed file:
 # `git show $EIDER_AWS_REF:<file>` (EIDER_AWS_REF defaults to HEAD; set it empty to compare
 # with the working tree's files).
 #
@@ -12,8 +12,8 @@
 # there at the commit tools/smithy-gen/aws.ei names (MODELS_PIN; network, once). eider-aws:
 # the second argument, else $EIDER_AWS, else ../eider-aws. Smithy (its protocol test models):
 # the third argument, else $SMITHY_SRC, else target/smithy, fetched at aws.ei's SMITHY_PIN.
-# The protocol clients are generated twice: from the .smithy files, and from
-# scripts/smithy-ast.ei's JSON AST of them (what protocol-suite.py reads). Builds target/bin/smithy-gen
+# The protocol clients and tests are generated twice: from the .smithy files, and from
+# scripts/smithy-ast.ei's JSON AST of them. Builds target/bin/smithy-gen
 # first (scripts/env.sh's toolchain). Prints `same <module>` or `DIFF <module>` with the first
 # line that differs, and the time the generation took; exits 1 on a difference.
 set -e
@@ -58,12 +58,12 @@ mkdir -p "$out"
 t0=$(date +%s%N)
 "$here/target/bin/smithy-gen" aws "$models" -o "$out" > "$out.log"
 t1=$(date +%s%N)
-mkdir -p "$out/protocol" "$out/protocol-ast"
-"$here/target/bin/smithy-gen" aws-protocol-tests "$smithy" -o "$out/protocol" >> "$out.log"
+mkdir -p "$out/protocol" "$out/protocol-ast" "$out/tests" "$out/tests-ast"
+"$here/target/bin/smithy-gen" aws-protocol-tests "$smithy" -o "$out/protocol" --tests "$out/tests" >> "$out.log"
 files=$(find "$smithy/smithy-aws-protocol-tests/model" "$smithy/smithy-protocol-tests/model" -name '*.smithy' | LC_ALL=C sort)
 # shellcheck disable=SC2086
 ei run "$here/scripts/smithy-ast.ei" -- --flatten "$out/protocol-tests.json" $files
-"$here/target/bin/smithy-gen" aws-protocol-tests "$out/protocol-tests.json" -o "$out/protocol-ast" >> "$out.log"
+"$here/target/bin/smithy-gen" aws-protocol-tests "$out/protocol-tests.json" -o "$out/protocol-ast" --tests "$out/tests-ast" >> "$out.log"
 
 # the first line where two files differ (python3 when there is one; else just that they do)
 first_diff() {
@@ -106,6 +106,10 @@ done
 for m in json10 json11 query restjson restxml; do
   check "$out/protocol/$m.ei" "tests/protocol/$m.ei" "tests/protocol/$m (.smithy)"
   check "$out/protocol-ast/$m.ei" "tests/protocol/$m.ei" "tests/protocol/$m (JSON AST)"
+  for f in "protocol_${m}_test.ei" "protocol_${m}_test.out"; do
+    check "$out/tests/$f" "tests/$f" "tests/$f (.smithy)"
+    check "$out/tests-ast/$f" "tests/$f" "tests/$f (JSON AST)"
+  done
 done
 echo "compared with eider-aws ${ref:-working tree} ($awsdir)"
 n=$(ls "$out"/*.ei | wc -l)

@@ -3,10 +3,12 @@
 //   smithy-gen aws <api-models-aws checkout> [-o dir] [service ...]
 //       one modname per service (default: the 11 eider-aws ships), written to dir/<modname>.ei
 //       (dir defaults to .); prints `<modname>: <n> operations, <n> lines` for each
-//   smithy-gen aws-protocol-tests <smithy checkout | protocol tests' JSON AST> [-o dir] [module ...]
+//   smithy-gen aws-protocol-tests <smithy checkout | protocol tests' JSON AST> [-o dir]
+//       [--tests dir] [module ...]
 //       eider-aws's tests/protocol clients (json10, json11, query, restjson, restxml) for
 //       Smithy's AWS protocol test services, from smithy's .smithy test models (as
-//       scripts/smithy-ast.ei reads them) or their JSON AST
+//       scripts/smithy-ast.ei reads them) or their JSON AST; with --tests, also the test
+//       programs protocol_<module>_test.ei and .out in that directory
 //   smithy-gen model --module <name> [--dir <models dir>] [-o out.ei] <file.json|file.smithy> ...
 //       the modname for the service in these files (JSON AST or IDL), with the AWS layer;
 //       without -o it is written to stdout
@@ -24,6 +26,8 @@ import json
 import smithy.idl
 import smithy.model
 import smithy_gen.aws
+import smithy_gen.gen
+import smithy_gen.suite
 
 fn s(x: str) -> List[u8] { sys.lit(x) }
 fn is(a: List[u8], x: str) -> bool { bytes.eq(a, sys.lit(x)) }
@@ -37,9 +41,10 @@ fn usage() -> List[u8] {
         "usage:",
         "  smithy-gen aws <api-models-aws checkout> [-o dir] [service ...]",
         "      one modname per service (default: the 11 eider-aws ships) as dir/<modname>.ei (dir: .)",
-        "  smithy-gen aws-protocol-tests <smithy checkout | protocol tests' JSON AST> [-o dir] [module ...]",
+        "  smithy-gen aws-protocol-tests <smithy checkout | protocol tests' JSON AST> [-o dir] [--tests dir] [module ...]",
         "      eider-aws's tests/protocol clients (json10 json11 query restjson restxml) for Smithy's",
-        "      AWS protocol test services, from the .smithy test models or smithy-ast's JSON AST of them",
+        "      AWS protocol test services, from the .smithy test models or smithy-ast's JSON AST of them;",
+        "      with --tests, also the test programs protocol_<module>_test.ei and .out in that directory",
         "  smithy-gen model --module <name> [--dir <models dir>] [-o out.ei] <file.json|file.smithy> ...",
         "      the modname for the service in these model files (JSON AST or IDL); stdout without -o",
     ] {
@@ -266,6 +271,26 @@ fn cmd_model(args: List[List[u8]]) uses io, fs {
     }
 }
 
+/// protocol_<name>_test.ei and .out in `dir`, for the module `g` generated.
+fn write_suite(g: gen.Gen, name: String, dir: List[u8]) uses io, fs {
+    let st = gen.service_traits(g)
+    let mut proto = String.from("")
+    for id in ["aws.protocols#awsJson1_0", "aws.protocols#awsJson1_1", "aws.protocols#restJson1", "aws.protocols#awsQuery",
+               "aws.protocols#restXml"] {
+        if model.has_trait(st.copy(), id) { proto = String.from(id) }
+    }
+    let su = suite.program(g, name.copy(), proto)
+    for (ext, text) in [("ei", su.text.copy()), ("out", su.expect.copy())] {
+        let mut file = "protocol_{name}_test.".bytes()
+        bytes.append(inout file, s(ext))
+        match fs.write(join(dir.copy(), file), text.bytes()) {
+            Ok(_) => {}
+            Err(e) => die_s(e)
+        }
+    }
+    io.outln("{name}: {su.cases} cases ({su.skipped} skipped)".bytes())
+}
+
 /// The .smithy files under smithy's protocol test model directories, sorted.
 fn protocol_files(smithy: List[u8]) -> Result[List[List[u8]], String] uses fs {
     let mut out: List[List[u8]] = List.new()
@@ -281,6 +306,7 @@ fn protocol_files(smithy: List[u8]) -> Result[List[List[u8]], String] uses fs {
 fn cmd_protocol(args: List[List[u8]]) uses io, fs {
     let mut src: List[u8] = List.new()
     let mut out_dir = s(".")
+    let mut tests_dir: List[u8] = List.new()
     let mut wanted: List[List[u8]] = List.new()
     let mut i: usize = 0
     while i < args.len() {
@@ -289,6 +315,10 @@ fn cmd_protocol(args: List[List[u8]]) uses io, fs {
         if is(a.copy(), "-o") {
             if i >= args.len() { die(s("-o needs a directory"), 2) }
             out_dir = args[i].copy()
+            i += 1
+        } else if is(a.copy(), "--tests") {
+            if i >= args.len() { die(s("--tests needs a directory"), 2) }
+            tests_dir = args[i].copy()
             i += 1
         } else if src.len() == 0 {
             src = a
@@ -337,6 +367,7 @@ fn cmd_protocol(args: List[List[u8]]) uses io, fs {
             Err(e) => die_s(e)
         }
         io.outln("{name}: {gm.ops} operations, {count_lines(gm.text.copy())} lines".bytes())
+        if tests_dir.len() > 0 { write_suite(gm.gen.copy(), name.copy(), tests_dir.copy()) }
     }
 }
 

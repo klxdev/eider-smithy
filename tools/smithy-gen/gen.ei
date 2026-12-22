@@ -8,8 +8,8 @@
 //! the body (the module's doc, imports, `Client` and `new`, the endpoint rules) is the
 //! caller's: `aws.ei` is the layer for AWS services.
 //!
-//! This is a port of eider-aws's scripts/codegen.py and writes the same text: the comments on
-//! the functions below name the Python methods they follow.
+//! This began as a port of eider-aws's Python generator (scripts/codegen.py, since removed):
+//! the comments on the functions below that name it say which of its methods they follow.
 
 import core.sys
 import std.bytes
@@ -41,10 +41,10 @@ pub type Gen = {
     outs: Map[String, bool],
 }
 
-const PLAIN: i32 = 0
-const COLL: i32 = 1
-const OPT: i32 = 2
-const BOX: i32 = 3
+pub const PLAIN: i32 = 0
+pub const COLL: i32 = 1
+pub const OPT: i32 = 2
+pub const BOX: i32 = 3
 
 // ------------------------------------------------------------------ text helpers
 
@@ -78,8 +78,8 @@ fn commas(xs: List[String]) -> String { join(xs, ", ") }
 fn bars(xs: List[String]) -> String { join(xs, " | ") }
 fn jd_n(g: Gen, sid: String) -> String { jd_value(g, "n", sid) }
 fn xd_n(g: Gen, sid: String) -> String { xd_value(g, "n", sid) }
-fn list_target(g: Gen, sid: String) -> String { part(g, sid, "member").target }
-fn map_target(g: Gen, sid: String) -> String { part(g, sid, "value").target }
+pub fn list_target(g: Gen, sid: String) -> String { part(g, sid, "member").target }
+pub fn map_target(g: Gen, sid: String) -> String { part(g, sid, "value").target }
 
 fn join(xs: List[String], sep: str) -> String {
     let mut out = String.from("")
@@ -516,7 +516,7 @@ fn shape_prop(g: Gen, sid: String, key: str) -> Option[u32] {
 }
 
 /// The target of an operation's `input` or `output`; empty for none or `smithy.api#Unit`.
-fn io_target(g: Gen, oid: String, key: str) -> String {
+pub fn io_target(g: Gen, oid: String, key: str) -> String {
     match shape_prop(g, oid, key) {
         Some(n) => {
             let t = field_str(g.m.doc, n, "target").unwrap_or(String.from(""))
@@ -795,14 +795,14 @@ pub fn service_traits(g: Gen) -> List[model.Trait] { shape_traits(g, g.svc_id.co
 
 // ------------------------------------------------------------------ types
 
-fn type_name(g: Gen, sid: String) -> String {
+pub fn type_name(g: Gen, sid: String) -> String {
     match g.names.get(sid.copy()) {
         Some(n) => n
         None => alnum_only(local(sid))
     }
 }
 
-fn ety(g: Gen, sid: String) -> String {
+pub fn ety(g: Gen, sid: String) -> String {
     let k = kind(g, sid.copy())
     if is(k.copy(), "string") || is(k.copy(), "enum") || is(k.copy(), "bigInteger") || is(k.copy(), "bigDecimal") || is(k.copy(), "document") { return s("String") }
     if is(k.copy(), "boolean") { return s("bool") }
@@ -823,9 +823,9 @@ fn is_coll(g: Gen, sid: String) -> bool {
 
 fn required(mem: model.Member) -> bool { has(mem.traits.copy(), "smithy.api#required") }
 
-fn is_boxed(g: Gen, owner: String, mname: String) -> bool { g.boxed.contains(box_key(owner, mname)) }
+pub fn is_boxed(g: Gen, owner: String, mname: String) -> bool { g.boxed.contains(box_key(owner, mname)) }
 
-fn field_mode(g: Gen, owner: String, mem: model.Member) -> i32 {
+pub fn field_mode(g: Gen, owner: String, mem: model.Member) -> i32 {
     if is_boxed(g, owner, mem.name.copy()) { return BOX }
     if is_coll(g, mem.target.copy()) { return COLL }
     if required(mem) { return PLAIN }
@@ -840,7 +840,7 @@ fn field_type(g: Gen, owner: String, mem: model.Member) -> String {
     "Option[{t}]"
 }
 
-fn zero(g: Gen, sid: String) -> String {
+pub fn zero(g: Gen, sid: String) -> String {
     let k = kind(g, sid.copy())
     if is_strish(k.copy()) { return s("String.from(\"\")") }
     if is(k.copy(), "boolean") { return s("false") }
@@ -862,7 +862,7 @@ fn zero_field(g: Gen, owner: String, mem: model.Member) -> String {
 }
 
 /// A union member with no value: an empty structure (or `smithy.api#Unit`), not boxed.
-fn unit_variant(g: Gen, owner: String, mem: model.Member) -> bool {
+pub fn unit_variant(g: Gen, owner: String, mem: model.Member) -> bool {
     let t = mem.target.copy()
     if is_boxed(g, owner, mem.name.copy()) { return false }
     if is(t.copy(), "smithy.api#Unit") { return true }

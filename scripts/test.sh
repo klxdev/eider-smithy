@@ -23,7 +23,7 @@ for f in tests/*.ei examples/*/tests/*.ei; do
   if [ "$got" = "$(cat "${f%.ei}.out")" ]; then echo "ok   $f"; else echo "FAIL $f"; echo "$got" | diff "${f%.ei}.out" - | head -10; fail=1; fi
 done
 # smithy-gen on its fixtures (tools/smithy-gen/tests): each model, as IDL and as JSON AST,
-# gives the module eider-aws's scripts/codegen.py writes for it (the .ei next to it). The
+# gives the module committed next to it (the .ei). The
 # full check against eider-aws's 11 services is scripts/gen-check.sh (it needs api-models-aws).
 gen=$here/target/bin/smithy-gen
 if [ ! -x "$gen" ]; then

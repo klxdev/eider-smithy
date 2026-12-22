@@ -1,0 +1,720 @@
+//! smithy_gen.suite: the test program for one of Smithy's AWS protocol test services, as
+//! `tests/protocol_<mod>_test.ei` and `.out` of eider-aws: every client case of
+//! `smithy.test#httpRequestTests` and `httpResponseTests`, run through the generated client
+//! (`aws.tests.protocol.<mod>`) with a sender that checks the request, or returns the
+//! response, in place of the network (`aws.tests.protocol.check`).
+
+import core.sys
+import std.bytes
+import std.sort
+import std.strings
+import json
+import smithy.model
+import smithy_gen.aws
+import smithy_gen.gen
+
+/// A test program: the source, the expected output, and the numbers of cases and skips.
+pub type Suite = { text: String, expect: String, cases: usize, skipped: usize }
+
+// `fns` are the Eider functions, `calls` main's lines, `expect` the .out lines
+type Cases = { fns: List[String], calls: List[String], expect: List[String], maps: i32, skipped: usize }
+
+fn s(x: str) -> String { String.from(x) }
+fn is(a: String, b: str) -> bool { a == String.from(b) }
+
+fn cat(parts: List[String]) -> String {
+    let mut out = String.from("")
+    for p in parts { out.append(p.copy()) }
+    out
+}
+
+fn join(xs: List[String], sep: str) -> String {
+    let mut out = String.from("")
+    for i in 0..xs.len() {
+        if i > 0 { out.push_str(sep) }
+        out.append(xs[i].copy())
+    }
+    out
+}
+
+fn lit(x: String) -> String { gen.ei_str(x) }
+
+// `x` with its braces doubled, for the inside of an interpolated literal
+fn braces(x: String) -> String {
+    let mut out: List[u8] = List.new()
+    for c in x.bytes() {
+        out.push(c)
+        if c == 123 || c == 125 { out.push(c) }
+    }
+    String.from_bytes(out).unwrap_or(String.from(""))
+}
+
+// ------------------------------------------------------------------ Python's numbers
+
+/// `x` as Python's repr writes a float: the shortest digits, in exponent form (`1e+16`,
+/// `1e-05`) when the decimal exponent is under -4 or at least 16.
+fn py_float(x: f64) -> String {
+    let t = "{x}".bytes()
+    let mut neg = false
+    let mut digits: List[u8] = List.new()
+    let mut point: i32 = -1000
+    let mut exp: i32 = 0
+    let mut eneg = false
+    let mut in_exp = false
+    for c in t {
+        if c >= 48 && c <= 57 {
+            if in_exp { exp = exp * 10 + (c as i32) - 48 } else { digits.push(c) }
+        } else if c == 45 {
+            if in_exp { eneg = true } else { neg = true }
+        } else if c == 46 {
+            point = digits.len() as i32
+        } else if c == 101 {
+            in_exp = true
+        } else if c != 43 {
+            // inf or nan: as they are
+            return "{x}"
+        }
+    }
+    if eneg { exp = -exp }
+    if point == -1000 { point = digits.len() as i32 }
+    // the value is 0.d1d2d3... * 10^point
+    point += exp
+    let mut lead: usize = 0
+    while lead < digits.len() && digits[lead] == 48 { lead += 1 }
+    let mut end = digits.len()
+    while end > lead && digits[end - 1] == 48 { end -= 1 }
+    let d = bytes.slice(digits, lead, end)
+    point -= lead as i32
+    let n = d.len() as i32
+    let mut out: List[u8] = List.new()
+    if neg { out.push(45) }
+    if n == 0 {
+        bytes.append(inout out, sys.lit("0.0"))
+    } else if point - 1 < -4 || point - 1 >= 16 {
+        out.push(d[0])
+        if n > 1 {
+            out.push(46)
+            for i in 1..d.len() { out.push(d[i]) }
+        }
+        out.push(101)
+        let mut e = point - 1
+        if e < 0 {
+            out.push(45)
+            e = -e
+        } else {
+            out.push(43)
+        }
+        if e < 10 { out.push(48) }
+        bytes.append(inout out, "{e}".bytes())
+    } else if point <= 0 {
+        bytes.append(inout out, sys.lit("0."))
+        let mut z = point
+        while z < 0 {
+            out.push(48)
+            z += 1
+        }
+        bytes.append(inout out, d)
+    } else {
+        let mut i: i32 = 0
+        while i < point {
+            out.push(if i < n { d[i as usize] } else { 48 as u8 })
+            i += 1
+        }
+        out.push(46)
+        if point >= n { out.push(48) }
+        while i < n {
+            out.push(d[i as usize])
+            i += 1
+        }
+    }
+    String.from_bytes(out).unwrap_or(String.from(""))
+}
+
+fn is_float_text(t: List[u8]) -> bool {
+    for c in t {
+        if c == 46 || c == 101 || c == 69 { return true }
+    }
+    false
+}
+
+fn number(d: json.Doc, id: u32) -> Result[f64, String] {
+    match json.num_text(d, id) {
+        Some(t) => match strings.parse_f64(String.from_bytes(t).unwrap_or(String.from(""))) {
+            Ok(x) => Ok(x)
+            Err(_) => Err(s("a number out of range"))
+        }
+        None => Err(s("a value that isn't a number"))
+    }
+}
+
+// an integer's text (Python's str(int(v)))
+fn int_text(d: json.Doc, id: u32) -> Result[String, String] {
+    let t = match json.num_text(d, id) {
+        Some(x) => x
+        None => return Err(s("a value that isn't a number"))
+    }
+    if !is_float_text(t.copy()) { return Ok(String.from_bytes(t).unwrap_or(String.from(""))) }
+    let x = number(d, id)?
+    let n = x as i64
+    Ok("{n}")
+}
+
+// `time.timestamp(secs, nanos)` for epoch seconds, from their shortest decimal digits
+fn timestamp(d: json.Doc, id: u32) -> Result[String, String] {
+    if json.kind(d, id) == json.STRING { return Err(s("a timestamp given as text")) }
+    let t = match json.num_text(d, id) {
+        Some(x) => x
+        None => return Err(s("a timestamp given as text"))
+    }
+    let r = if is_float_text(t.copy()) { py_float(number(d, id)?) } else { String.from_bytes(t).unwrap_or(String.from("")) }
+    let b = r.bytes()
+    let mut secs: i64 = 0
+    let mut nanos: i64 = 0
+    let mut scale: i64 = 100000000
+    let mut neg = false
+    let mut frac = false
+    for c in b {
+        if c == 45 {
+            neg = true
+        } else if c == 46 {
+            frac = true
+        } else if c >= 48 && c <= 57 {
+            let v = (c as i64) - 48
+            if frac {
+                nanos += v * scale
+                scale /= 10
+            } else {
+                secs = secs * 10 + v
+            }
+        } else {
+            return Err(s("a timestamp in exponent form"))
+        }
+    }
+    if neg {
+        secs = -secs
+        if nanos > 0 {
+            secs -= 1
+            nanos = 1000000000 - nanos
+        }
+    }
+    Ok("time.timestamp({secs}, {nanos})")
+}
+
+// ------------------------------------------------------------------ values
+
+// a type as the test module names it: generated types are svc.<Name>
+fn qualified(g: gen.Gen, ety: String) -> String {
+    let mut names: Map[String, bool] = Map.new()
+    for sid in g.shapes {
+        match g.names.get(sid.copy()) {
+            Some(n) => names.insert(n, true)
+            None => {}
+        }
+    }
+    let b = ety.bytes()
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < b.len() {
+        if !word(b[i]) {
+            out.push(b[i])
+            i += 1
+            continue
+        }
+        let mut e = i
+        while e < b.len() && word(b[e]) { e += 1 }
+        let w = bytes.slice(b, i, e)
+        if names.contains(String.from_bytes(w.copy()).unwrap_or(String.from(""))) { bytes.append(inout out, sys.lit("svc.")) }
+        bytes.append(inout out, w)
+        i = e
+    }
+    String.from_bytes(out).unwrap_or(String.from(""))
+}
+
+fn word(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 }
+
+// the value of object `node`'s key `name`
+fn entry(d: json.Doc, node: Option[u32], name: String) -> Option[u32] {
+    let n = match node {
+        Some(x) => x
+        None => return None
+    }
+    let want = name.bytes()
+    for i in 0..json.len(d, n) {
+        if bytes.eq(json.as_str(d, json.key_at(d, n, i).unwrap()).unwrap(), want.copy()) { return json.val_at(d, n, i) }
+    }
+    None
+}
+
+fn zero(g: gen.Gen, inout c: Cases, sid: String) -> Result[String, String] {
+    let k = gen.kind(g, sid.copy())
+    if is(k.copy(), "structure") { return struct_value(g, inout c, sid, None) }
+    if is(k, "union") {
+        let name = gen.type_name(g, sid)
+        return Ok(cat(List[s("svc."), name, s("_Unknown(String.from(\"\"))")]))
+    }
+    Ok(gen.zero(g, sid))
+}
+
+// a structure from object `node` (None: an empty one)
+fn struct_value(g: gen.Gen, inout c: Cases, sid: String, node: Option[u32]) -> Result[String, String] {
+    let d = g.m.doc
+    let mut fields: List[String] = List.new()
+    for mem in gen.members(g, sid.copy()) {
+        let mode = gen.field_mode(g, sid.copy(), mem.copy())
+        match entry(d, node, mem.name.copy()) {
+            Some(v) => {
+                if json.kind(d, v) == json.NULL { return Err(s("a null member")) }
+                let e = value(g, inout c, mem.target.copy(), v)?
+                if mode == gen.OPT {
+                    fields.push(cat(List[s("Some("), e, s(")")]))
+                } else if mode == gen.BOX {
+                    fields.push(cat(List[s("List["), e, s("]")]))
+                } else {
+                    fields.push(e)
+                }
+            }
+            None => {
+                if mode == gen.PLAIN {
+                    fields.push(zero(g, inout c, mem.target.copy())?)
+                } else if mode == gen.COLL {
+                    fields.push(if is(gen.kind(g, mem.target.copy()), "list") { s("List.new()") } else { s("Map.deterministic()") })
+                } else if mode == gen.OPT {
+                    fields.push(s("None"))
+                } else {
+                    fields.push(s("List.new()"))
+                }
+            }
+        }
+    }
+    if fields.len() == 0 { fields.push(s("false")) }
+    let name = gen.type_name(g, sid)
+    Ok(cat(List[s("svc."), name, s("("), join(fields, ", "), s(")")]))
+}
+
+/// The Eider expression for node `id` as a value of shape `sid`; Err: why the case is skipped.
+fn value(g: gen.Gen, inout c: Cases, sid: String, id: u32) -> Result[String, String] {
+    let d = g.m.doc
+    let k = gen.kind(g, sid.copy())
+    let jk = json.kind(d, id)
+    if jk == json.NULL { return Err(s("a null value")) }
+    if is(k.copy(), "string") || is(k.copy(), "enum") {
+        return Ok(cat(List[s("String.from("), lit(gen.str_node(d, id).unwrap_or(String.from(""))), s(")")]))
+    }
+    if is(k.copy(), "bigInteger") || is(k.copy(), "bigDecimal") {
+        let t = match gen.str_node(d, id) {
+            Some(x) => x
+            None => int_or_float(d, id)?
+        }
+        return Ok(cat(List[s("String.from("), lit(t), s(")")]))
+    }
+    if is(k.copy(), "document") {
+        let mut out: List[u8] = List.new()
+        gen.py_dumps(inout out, d, id)
+        return Ok(cat(List[s("String.from("), lit(String.from_bytes(out).unwrap_or(String.from(""))), s(")")]))
+    }
+    if is(k.copy(), "boolean") { return Ok(if json.as_bool(d, id).unwrap_or(false) { s("true") } else { s("false") }) }
+    if is(k.copy(), "byte") || is(k.copy(), "short") || is(k.copy(), "integer") || is(k.copy(), "intEnum") || is(k.copy(), "long") {
+        return int_text(d, id)
+    }
+    if is(k.copy(), "float") || is(k.copy(), "double") {
+        match gen.str_node(d, id) {
+            Some(t) => {
+                if is(t.copy(), "NaN") { return Err(s("NaN (never equal to itself)")) }
+                return Ok(if is(t, "Infinity") { s("check.inf()") } else { s("check.neg_inf()") })
+            }
+            None => {}
+        }
+        let r = py_float(number(d, id)?)
+        if r.bytes()[0] == 45 { return Ok(cat(List[s("("), r, s(")")])) }
+        return Ok(r)
+    }
+    if is(k.copy(), "blob") { return Ok(cat(List[s("sys.lit("), lit(gen.str_node(d, id).unwrap_or(String.from(""))), s(")")])) }
+    if is(k.copy(), "timestamp") { return timestamp(d, id) }
+    if is(k.copy(), "list") {
+        let et = gen.list_target(g, sid)
+        if json.len(d, id) == 0 { return Ok(s("List.new()")) }
+        let mut items: List[String] = List.new()
+        for i in 0..json.len(d, id) { items.push(value(g, inout c, et.copy(), json.at(d, id, i).unwrap())?) }
+        return Ok(cat(List[s("List["), join(items, ", "), s("]")]))
+    }
+    if is(k.copy(), "map") {
+        let vt = gen.map_target(g, sid)
+        if json.len(d, id) == 0 { return Ok(s("Map.deterministic()")) }
+        c.maps += 1
+        let n = c.maps
+        let name = "map_{n}"
+        let ty = cat(List[s("Map[String, "), qualified(g, gen.ety(g, vt.copy())), s("]")])
+        let mut lines: List[String] = List.new()
+        lines.push(cat(List[s("fn "), name.copy(), s("() -> "), ty.copy(), s(" {{")]))
+        lines.push(cat(List[s("    let mut m: "), ty, s(" = Map.deterministic()")]))
+        for i in 0..json.len(d, id) {
+            let mk = gen.str_node(d, json.key_at(d, id, i).unwrap()).unwrap_or(String.from(""))
+            let mv = value(g, inout c, vt.copy(), json.val_at(d, id, i).unwrap())?
+            lines.push(cat(List[s("    m.insert(String.from("), lit(mk), s("), "), mv, s(")")]))
+        }
+        lines.push(s("    m"))
+        lines.push(s("}}"))
+        c.fns.push(join(lines, "\n"))
+        return Ok(cat(List[name, s("()")]))
+    }
+    if is(k.copy(), "structure") { return struct_value(g, inout c, sid, Some(id)) }
+    if is(k.copy(), "union") {
+        let n = json.len(d, id)
+        if n != 1 { return Err("a union value with {n} members") }
+        let mn = gen.str_node(d, json.key_at(d, id, 0).unwrap()).unwrap_or(String.from(""))
+        let v = json.val_at(d, id, 0).unwrap()
+        for mem in gen.members(g, sid.copy()) {
+            if mem.name != mn { continue }
+            let name = gen.type_name(g, sid.copy())
+            if gen.unit_variant(g, sid.copy(), mem.copy()) { return Ok(cat(List[s("svc."), name, s("_"), mn])) }
+            let boxed = gen.is_boxed(g, sid.copy(), mn.copy())
+            let mut e = value(g, inout c, mem.target.copy(), v)?
+            if boxed { e = cat(List[s("List["), e, s("]")]) }
+            return Ok(cat(List[s("svc."), name, s("_"), mn, s("("), e, s(")")]))
+        }
+        return Err("a union value with the unknown member {mn}")
+    }
+    Err("a {k} value")
+}
+
+fn int_or_float(d: json.Doc, id: u32) -> Result[String, String] {
+    let t = match json.num_text(d, id) {
+        Some(x) => x
+        None => return Err(s("a value that isn't a number"))
+    }
+    if is_float_text(t.copy()) { return Ok(py_float(number(d, id)?)) }
+    Ok(String.from_bytes(t).unwrap_or(String.from("")))
+}
+
+// ------------------------------------------------------------------ cases
+
+fn text_of(d: json.Doc, case: u32, key: str) -> String { gen.field_str(d, case, key).unwrap_or(String.from("")) }
+
+// the strings of the case's array `key`
+fn list_of(d: json.Doc, case: u32, key: str) -> List[String] {
+    let mut out: List[String] = List.new()
+    match json.field(d, case, key) {
+        Some(a) => {
+            for i in 0..json.len(d, a) { out.push(gen.str_node(d, json.at(d, a, i).unwrap()).unwrap_or(String.from(""))) }
+        }
+        None => {}
+    }
+    out
+}
+
+// the (name, value) pairs of the case's object `headers`
+fn headers_of(d: json.Doc, case: u32) -> List[(String, String)] {
+    let mut out: List[(String, String)] = List.new()
+    match json.field(d, case, "headers") {
+        Some(o) => {
+            for i in 0..json.len(d, o) {
+                let k = gen.str_node(d, json.key_at(d, o, i).unwrap()).unwrap_or(String.from(""))
+                let v = gen.str_node(d, json.val_at(d, o, i).unwrap()).unwrap_or(String.from(""))
+                out.push((k, v))
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+// the case's params: None when there are none
+fn params(d: json.Doc, case: u32) -> Option[u32] {
+    match json.field(d, case, "params") {
+        Some(p) => if json.kind(d, p) == json.NULL { None } else { Some(p) }
+        None => None
+    }
+}
+
+fn method(oid: String) -> String {
+    let mut f = s("svc.")
+    f.append(gen.snake(gen.local(oid)))
+    f
+}
+
+// the call of operation `oid` on `c` with input `input`
+fn call_of(oid: String, input: Option[String]) -> String {
+    match input {
+        Some(v) => cat(List[method(oid), s("(c, "), v, s(")")])
+        None => cat(List[method(oid), s("(c)")])
+    }
+}
+
+fn client_line(d: json.Doc, case: u32, sender: String) -> String {
+    let mut cfg = s("check.config()")
+    let host = text_of(d, case, "host")
+    if !host.is_empty() {
+        let mut url = s("https://")
+        url.append(host)
+        cfg.append(cat(List[s(".with_endpoint("), lit(url), s(")")]))
+    }
+    cat(List[s("    let c = svc.new("), cfg, s(".with_sender("), sender, s(")).unwrap()")])
+}
+
+fn check_line(what: str, v: String) -> String { cat(List[s("    check."), String.from(what), s("(inout f, o, "), lit(v), s(")")]) }
+
+fn request_lines(g: gen.Gen, inout c: Cases, i: usize, oid: String, case: u32) -> Result[List[String], String] {
+    let d = g.m.doc
+    let mt = text_of(d, case, "bodyMediaType")
+    let mut lines: List[String] = List.new()
+    lines.push("fn send_{i}(o: transport.Outgoing) -> Result[runtime.Response, runtime.Error] {{")
+    lines.push(s("    let mut f = check.found()"))
+    lines.push(check_line("method", text_of(d, case, "method")))
+    lines.push(check_line("path", text_of(d, case, "uri")))
+    let resolved = text_of(d, case, "resolvedHost")
+    if !resolved.is_empty() { lines.push(check_line("host", resolved)) }
+    for kv in list_of(d, case, "queryParams") { lines.push(check_line("query", kv.copy())) }
+    for k in list_of(d, case, "forbidQueryParams") { lines.push(check_line("query_absent", k.copy())) }
+    for k in list_of(d, case, "requireQueryParams") { lines.push(check_line("query_present", k.copy())) }
+    for (hk, hv) in headers_of(d, case) {
+        lines.push(cat(List[s("    check.header(inout f, o, "), lit(hk.copy()), s(", "), lit(hv.copy()), s(")")]))
+    }
+    for hk in list_of(d, case, "forbidHeaders") { lines.push(check_line("header_absent", hk.copy())) }
+    for hk in list_of(d, case, "requireHeaders") { lines.push(check_line("header_present", hk.copy())) }
+    match json.field(d, case, "body") {
+        Some(body) => {
+            let mut fun = s("body")
+            if is(mt.copy(), "application/json") { fun = s("body_json") }
+            if is(mt.copy(), "application/xml") { fun = s("body_xml") }
+            if is(mt, "application/x-www-form-urlencoded") { fun = s("body_form") }
+            let text = lit(gen.str_node(d, body).unwrap_or(String.from("")))
+            lines.push(cat(List[s("    check."), fun, s("(inout f, o, sys.lit("), text, s("))")]))
+        }
+        None => {}
+    }
+    lines.push(s("    check.done(f)"))
+    lines.push(s("}}"))
+    lines.push(s(""))
+    let inp = gen.io_target(g, oid.copy(), "input")
+    let mut input: Option[String] = None
+    if !inp.is_empty() { input = Some(struct_or_value(g, inout c, inp, params(d, case))?) }
+    let call = call_of(oid, input)
+    lines.push("fn request_{i}() uses net, io, clock, threads, fs {{")
+    lines.push(client_line(d, case, "send_{i}"))
+    lines.push(cat(List[s("    check.report("), lit(text_of(d, case, "id")), s(", "), call, s(")")]))
+    lines.push(s("}}"))
+    Ok(lines)
+}
+
+fn struct_or_value(g: gen.Gen, inout c: Cases, sid: String, node: Option[u32]) -> Result[String, String] {
+    match node {
+        Some(n) => value(g, inout c, sid, n)
+        None => struct_value(g, inout c, sid, None)
+    }
+}
+
+fn print_line(x: String) -> String { cat(List[s("print("), lit(x), s(")")]) }
+
+fn prefixed(a: str, b: String) -> String {
+    let mut out = String.from(a)
+    out.append(b)
+    out
+}
+
+// `print("FAIL <id>: {t}")`, interpolated
+fn fail_line(indent: str, id: String) -> String {
+    cat(List[String.from(indent), s("print(\"FAIL "), braces(id), s(": {{t}}\")")])
+}
+
+fn response_lines(g: gen.Gen, inout c: Cases, i: usize, oid: String, case: u32, error: Option[String]) -> Result[List[String], String] {
+    let d = g.m.doc
+    let id = text_of(d, case, "id")
+    let mut hs: List[String] = List.new()
+    for (k, v) in headers_of(d, case) { hs.push(cat(List[s("check.h("), lit(k.copy()), s(", "), lit(v.copy()), s(")")])) }
+    let hl = if hs.len() > 0 { cat(List[s("List["), join(hs, ", "), s("]")]) } else { s("List.new()") }
+    let code = match json.field(d, case, "code") {
+        Some(n) => int_text(d, n)?
+        None => s("0")
+    }
+    let mut lines: List[String] = List.new()
+    lines.push("fn respond_{i}(o: transport.Outgoing) -> Result[runtime.Response, runtime.Error] {{")
+    lines.push(cat(List[s("    check.response("), code, s(", "), hl, s(", sys.lit("), lit(text_of(d, case, "body")), s("))")]))
+    lines.push(s("}}"))
+    lines.push(s(""))
+    let inp = gen.io_target(g, oid.copy(), "input")
+    let mut input: Option[String] = None
+    if !inp.is_empty() { input = Some(zero(g, inout c, inp)?) }
+    let call = call_of(oid.copy(), input)
+    lines.push("fn response_{i}() uses net, io, clock, threads, fs {{")
+    lines.push(client_line(d, case, "respond_{i}"))
+    match error {
+        Some(eid) => {
+            // the code callers see is the wire's: awsQueryError's, else the shape's name
+            let mut want = gen.local(eid.copy())
+            match model.shape_s(g.m, eid.copy()) {
+                Some(sh) => {
+                    match model.trait_of(sh.traits.copy(), "aws.protocols#awsQueryError") {
+                        Some(t) => { want = gen.field_str(d, t, "code").unwrap_or(want.copy()) }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            lines.push(cat(List[s("    match "), call, s(" {{")]))
+            lines.push(cat(List[s("        Ok(_) => print(\"FAIL "), id.copy(), s(": no error\")")]))
+            lines.push(s("        Err(e) => {{"))
+            lines.push(s("            let got = client.code(e.copy()).unwrap_or(String.from(\"\"))"))
+            lines.push(cat(List[s("            if got == String.from("), lit(want), s(") {{ "), print_line(prefixed("ok   ", id.copy())), s(" }} else {{")]))
+            lines.push(s("                let t = client.error_text(e)"))
+            lines.push(fail_line("                ", id))
+            lines.push(s("            }}"))
+            lines.push(s("        }}"))
+            lines.push(s("    }}"))
+        }
+        None => {
+            let out = gen.io_target(g, oid, "output")
+            let mut check = print_line(prefixed("ok   ", id.copy()))
+            if !out.is_empty() {
+                let want = struct_or_value(g, inout c, out.copy(), params(d, case))?
+                // on a difference, name the members that differ
+                let mut diffs: List[String] = List.new()
+                for mem in gen.members(g, out) {
+                    let f = gen.snake(mem.name.copy())
+                    diffs.push(cat(List[s("if v."), f.copy(), s(" != w."), f, s(" {{ d.push_str(\" "), mem.name.copy(), s("\") }}")]))
+                }
+                let mut what = prefixed("FAIL ", id.copy())
+                what.push_str(": the output differs in")
+                check = cat(List[s("let w = "), want, s("\n            if v == w {{ "), print_line(prefixed("ok   ", id.copy())),
+                                 s(" }} else {{\n                let mut d = String.from("), lit(what),
+                                 s(")\n                "), join(diffs, "\n                "), s("\n                print(\"{{d}}\")\n            }}")])
+            }
+            lines.push(cat(List[s("    match "), call, s(" {{")]))
+            lines.push(cat(List[s("        Ok(v) => {{ "), check, s(" }}")]))
+            lines.push(s("        Err(e) => {{"))
+            lines.push(s("            let t = client.error_text(e)"))
+            lines.push(fail_line("            ", id))
+            lines.push(s("        }}"))
+            lines.push(s("    }}"))
+        }
+    }
+    lines.push(s("}}"))
+    Ok(lines)
+}
+
+fn add(g: gen.Gen, inout c: Cases, request: bool, oid: String, case: u32, error: Option[String]) {
+    let id = text_of(g.m.doc, case, "id")
+    let i = c.calls.len()
+    let fns = c.fns.len()
+    let maps = c.maps
+    let mut why = String.from("")
+    let mut skip = false
+    match aws.skip_reason(id.copy()) {
+        Some(r) => {
+            why = r
+            skip = true
+        }
+        None => {
+            let built = if request { request_lines(g, inout c, i, oid, case) } else { response_lines(g, inout c, i, oid, case, error) }
+            match built {
+                Ok(lines) => {
+                    c.fns.push(join(lines, "\n"))
+                    let kind = if request { s("request") } else { s("response") }
+                    c.calls.push(cat(List[s("    "), kind, s("_"), "{i}()"]))
+                    c.expect.push(prefixed("ok   ", id.copy()))
+                }
+                Err(e) => {
+                    // drop the functions the case had added
+                    while c.fns.len() > fns { let _ = c.fns.pop() }
+                    c.maps = maps
+                    why = e
+                    skip = true
+                }
+            }
+        }
+    }
+    if !skip { return }
+    let line = cat(List[s("skip "), id, s(": "), why])
+    c.calls.push(cat(List[s("    "), print_line(line.copy())]))
+    c.expect.push(line)
+    c.skipped += 1
+}
+
+// the client cases of `protocol` in trait `id` of `traits`
+fn cases_of(g: gen.Gen, traits: List[model.Trait], id: str, protocol: String) -> List[u32] {
+    let d = g.m.doc
+    let mut out: List[u32] = List.new()
+    match model.trait_of(traits, id) {
+        Some(a) => {
+            for i in 0..json.len(d, a) {
+                let case = json.at(d, a, i).unwrap()
+                let to = text_of(d, case, "appliesTo")
+                if text_of(d, case, "protocol") == protocol && (to.is_empty() || is(to, "client")) { out.push(case) }
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+// the ids in the `errors` of shape `sid`
+fn errors_of(g: gen.Gen, sid: String) -> List[String] {
+    let d = g.m.doc
+    let mut out: List[String] = List.new()
+    match model.shape_s(g.m, sid) {
+        Some(sh) => {
+            for p in sh.props {
+                if !is(p.key.copy(), "errors") { continue }
+                for i in 0..json.len(d, p.value) {
+                    out.push(gen.field_str(d, json.at(d, p.value, i).unwrap(), "target").unwrap_or(String.from("")))
+                }
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+fn traits_of(g: gen.Gen, sid: String) -> List[model.Trait] {
+    match model.shape_s(g.m, sid) {
+        Some(sh) => sh.traits.copy()
+        None => List.new()
+    }
+}
+
+/// The test program for module `name`, whose generator is `g`, and the protocol trait
+/// `protocol` (`aws.protocols#restJson1`, ...) its cases name.
+pub fn program(g: gen.Gen, name: String, protocol: String) -> Suite {
+    let mut c = Cases(List.new(), List.new(), List.new(), 0, 0)
+    // error shape -> the first operation that raises it
+    let mut raised: Map[String, String] = Map.new()
+    let mut errors: List[String] = List.new()
+    for oid in g.ops {
+        let mut es = errors_of(g, oid.copy())
+        for e in errors_of(g, g.svc_id.copy()) { es.push(e.copy()) }
+        for e in es {
+            if !raised.contains(e.copy()) {
+                raised.insert(e.copy(), oid.copy())
+                errors.push(e.copy())
+            }
+        }
+        let tr = traits_of(g, oid.copy())
+        for case in cases_of(g, tr.copy(), "smithy.test#httpRequestTests", protocol.copy()) { add(g, inout c, true, oid.copy(), case, None) }
+        for case in cases_of(g, tr, "smithy.test#httpResponseTests", protocol.copy()) { add(g, inout c, false, oid.copy(), case, None) }
+    }
+    for eid in sort.sort_by(errors, |a: String, b: String| -> Ordering a.compare(b)) {
+        let oid = raised.get(eid.copy()).unwrap_or(String.from(""))
+        for case in cases_of(g, traits_of(g, eid.copy()), "smithy.test#httpResponseTests", protocol.copy()) {
+            add(g, inout c, false, oid.copy(), case, Some(eid.copy()))
+        }
+    }
+    let pin = String.from(aws.SMITHY_PIN).slice(0, 12)
+    let pname = gen.local(protocol)
+    let mut head: List[String] = List.new()
+    head.push("// Smithy's {pname} protocol tests (client cases) for aws.tests.protocol.{name}.")
+    head.push("// Generated by smithy-gen aws-protocol-tests from smithy {pin}: do not edit.")
+    for l in ["", "import core.sys", "import std.time", "import smithy.client as client", "import aws.client as runtime",
+              "import aws.transport", "import aws.tests.protocol.check"] {
+        head.push(String.from(l))
+    }
+    head.push("import aws.tests.protocol.{name} as svc")
+    head.push(s(""))
+    let cases = c.expect.len()
+    let mut main: List[String] = List.new()
+    main.push(s(""))
+    main.push(s("fn main() uses net, io, clock, threads, fs {{"))
+    for l in c.calls { main.push(l.copy()) }
+    main.push(s("}}"))
+    let text = cat(List[join(head, "\n"), join(c.fns.copy(), "\n\n"), s("\n"), join(main, "\n"), s("\n")])
+    let expect = cat(List[join(c.expect.copy(), "\n"), s("\n")])
+    Suite(text, expect, cases, c.skipped)
+}

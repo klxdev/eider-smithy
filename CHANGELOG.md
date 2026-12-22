@@ -19,3 +19,5 @@ Needs Eider 0.10.3 or newer (`smithy.rules` uses `std.regex`).
 - `smithy-gen` (`tools/smithy-gen/`): the code generator as an Eider program, a port of
   eider-aws's `scripts/codegen.py` that writes the same modules byte for byte for the 11
   services eider-aws ships (`scripts/gen-check.sh`), from JSON AST or `.smithy` models (#3).
+  `aws-protocol-tests --tests` writes eider-aws's protocol test programs too, so eider-aws no
+  longer has a Python generator.
