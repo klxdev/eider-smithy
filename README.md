@@ -78,7 +78,7 @@ that reads a patch floor.
 ```toml
 [deps.smithy]
 git = "https://github.com/klxdev/eider-smithy.git"
-rev = "main"            # until the first release
+version = "0.10.0"
 uses = ["clock", "fs", "io", "net", "threads"]
 ```
 
