@@ -1,0 +1,18 @@
+[package]
+name = "notes"
+version = "0.10.0"
+eider = ">=0.10.3, <0.11"
+description = "Example: a Smithy service with a generated client and server (docs/servers.md)"
+
+[deps.smithy]
+path = "../.."
+uses = ["clock", "io"]
+
+[deps.json]
+git = "https://github.com/klxdev/eider-json.git"
+version = "0.10.0"
+
+[deps.http]
+git = "https://github.com/klxdev/eider-http.git"
+version = "0.10.0"
+uses = ["clock", "fs", "io", "net", "threads"]

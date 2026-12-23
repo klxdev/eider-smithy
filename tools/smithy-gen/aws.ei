@@ -194,3 +194,88 @@ pub fn generate(m: model.Model, tg: Target) -> Result[Module, String] {
     o.append("const RULES: str = {rtext}\n")
     Ok(Module(o, n, g))
 }
+
+/// A client module for a service that is not AWS's: no signing, no endpoint rules, no
+/// retries. Its `Client` takes the endpoint, and the module carries its own transport, so
+/// that `smithy` itself needs no network capability.
+pub fn plain_client(m: model.Model, service: Option[String], head: List[String]) -> Result[String, String] {
+    let svc_id = match service {
+        Some(x) => x
+        None => match gen.first_service(m) {
+            Some(x) => x
+            None => return Err(s("the model has no service"))
+        }
+    }
+    let traits = match model.shape_s(m, svc_id.copy()) {
+        Some(sh) => sh.traits.copy()
+        None => return Err(s("no such service"))
+    }
+    let proto = match protocol(traits) {
+        Some(p) => p
+        None => return Err(s("unknown protocol"))
+    }
+    if !(proto == s("RestJson1") || proto == s("AwsJson1_0") || proto == s("AwsJson1_1")) {
+        return Err(s("plain clients are generated for restJson1 and awsJson1_0/1_1 only"))
+    }
+    let g = gen.new_gen(m, svc_id, gen.Options(proto.copy(), s("send(c, req)"), false, false))?
+    let mut o = String.from("")
+    for l in head {
+        o.append(l.copy())
+        o.push_str("\n")
+    }
+    o.push_str("\n")
+    for line in ["import core.sys", "import std.bytes", "import std.time", "import http", "import http.pool", "import json",
+                 "import smithy.client", "import smithy.codec", "import smithy.rules as endpoints", "import smithy.xml"] {
+        o.push_str(line)
+        o.push_str("\n")
+    }
+    for line in plain_prelude() {
+        o.push_str(line)
+        o.push_str("\n")
+    }
+    o.append("fn send(c: Client, req: client.Request) -> Result[client.Response, client.Error] uses net, io, clock, threads {{\n    transport(c, client.{proto}, req)\n}}\n\n")
+    gen.body(g, inout o)
+    Ok(o)
+}
+
+/// What a plain client module starts with.
+fn plain_prelude() -> List[str] {
+    List[
+        r#"/// Where the service is (`http://host:port`, `https://host/base`) and how to reach it."#,
+        r#"pub type Client = { endpoint: String, http: pool.Client, timeout: time.Duration }"#,
+        r#""#,
+        r#"/// A client for `endpoint` with a 30 second timeout; https trusts the system's roots."#,
+        r#"pub fn new(endpoint: String) -> Result[Client, String] uses fs {"#,
+        r#"    let c = if bytes.starts_with(endpoint.bytes(), sys.lit("https:")) { pool.system()? } else { pool.new() }"#,
+        r#"    Ok(Client(endpoint, c.with_max_redirects(0), time.seconds(30)))"#,
+        r#"}"#,
+        r#""#,
+        r#"/// Sends `req`; a status of 300 or more is the protocol's error."#,
+        r#"fn transport(c: Client, p: client.Protocol, req: client.Request) -> Result[client.Response, client.Error] uses net, io, clock, threads {"#,
+        r#"    let mut url = c.endpoint.bytes()"#,
+        r#"    if url.len() > 0 && url[url.len() - 1] == 47 { url = bytes.slice(url, 0, url.len() - 1) }"#,
+        r#"    bytes.append(inout url, req.path.bytes())"#,
+        r#"    let mut sep: u8 = 63"#,
+        r#"    for (k, v) in req.query {"#,
+        r#"        url.push(sep)"#,
+        r#"        sep = 38"#,
+        r#"        bytes.append(inout url, k.bytes())"#,
+        r#"        url.push(61)"#,
+        r#"        bytes.append(inout url, v.bytes())"#,
+        r#"    }"#,
+        r#"    let mut call = pool.call("GET", url).with_timeout(c.timeout).with_max_redirects(0)"#,
+        r#"    call.method = req.method.bytes()"#,
+        r#"    for h in req.headers { call.headers.push(h.copy()) }"#,
+        r#"    call.body = req.body.copy()"#,
+        r#"    let h = c.http"#,
+        r#"    match h.send(call) {"#,
+        r#"        Ok(r) => {"#,
+        r#"            if r.status >= 300 { return Err(client.error_of(p, r.status, r.headers.copy(), r.body.copy())) }"#,
+        r#"            Ok(client.Response(r.status, r.headers.copy(), r.body.copy()))"#,
+        r#"        }"#,
+        r#"        Err(e) => Err(client.Transport(e))"#,
+        r#"    }"#,
+        r#"}"#,
+        r#""#
+    ]
+}

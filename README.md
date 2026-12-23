@@ -17,6 +17,11 @@ The plan and its issues are in [#7](https://github.com/klxdev/eider-smithy/issue
 | `smithy.cbor` | CBOR (RFC 8949) reader and writer, for rpcv2Cbor |
 | `smithy.codec` | the encodings the protocols share: timestamps, numbers, blobs, JSON members, query forms, REST labels and headers |
 
+## Clients and servers
+
+`smithy-gen client` and `smithy-gen server` generate both sides of a restJson1 or awsJson
+service from its model: see [docs/servers.md](docs/servers.md) and `examples/notes`.
+
 ## smithy-gen
 
 `tools/smithy-gen/` is the code generator, an Eider program (a package of its own,

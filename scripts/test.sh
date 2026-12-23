@@ -43,6 +43,15 @@ for c in "weather:smithy:--module weather" "weather:json:--module weather" \
     echo "FAIL smithy-gen $t/$name.$ext (differs from $t/$name.ei)"; fail=1
   fi
 done
+# the example (examples/notes): its client and server are what smithy-gen makes of its model
+for side in client server; do
+  [ -x "$gen" ] || break
+  if "$gen" $side -o "$here/target/notes_$side.ei" examples/notes/model/notes.smithy && [ "$(cat "$here/target/notes_$side.ei"; echo .)" = "$(cat examples/notes/$side.ei; echo .)" ]; then
+    echo "ok   smithy-gen $side examples/notes/model/notes.smithy"
+  else
+    echo "FAIL smithy-gen $side (differs from examples/notes/$side.ei)"; fail=1
+  fi
+done
 if [ -n "$TSAN" ]; then
   T=$(mktemp -d)
   trap 'rm -rf "$T"' EXIT

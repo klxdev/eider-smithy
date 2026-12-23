@@ -1,0 +1,18 @@
+put: a1 replaced=false
+put: a1 replaced=true
+put: b2
+get: first stars=4 tags=2 content=hello
+list: 1
+get: NoSuchNote: no note zz (HTTP 404)
+put: Forbidden: nobody can't write (HTTP 403)
+PUT /notes/a1: 400 ValidationException {"message":"1 validation error detected. Value with length 0 at '/title' failed to satisfy constraint: Member must have length between 1 and 80, inclusive","fieldList":[{"message":"Value with length 0 at '/title' failed to satisfy constraint: Member must have length between 1 and 80, inclusive","path":"/title"}]}
+PUT /notes/NO: 400 ValidationException {"message":"3 validation errors detected. Value at '/stars' failed to satisfy constraint: Member must be between 1 and 5, inclusive; Value at '/tags/1' failed to satisfy constraint: Member must satisfy regular expression pattern: ^[a-z][a-z0-9-]*$; Value at '/id' failed to satisfy constraint: Member must satisfy regular expression pattern: ^[a-z0-9]+$","fieldList":[{"message":"Value at '/stars' failed to satisfy constraint: Member must be between 1 and 5, inclusive","path":"/stars"},{"message":"Value at '/tags/1' failed to satisfy constraint: Member must satisfy regular expression pattern: ^[a-z][a-z0-9-]*$","path":"/tags/1"},{"message":"Value at '/id' failed to satisfy constraint: Member must satisfy regular expression pattern: ^[a-z0-9]+$","path":"/id"}]}
+PUT /notes/a1: 400 ValidationException {"message":"1 validation error detected. Value at '/title' failed to satisfy constraint: Member must not be null","fieldList":[{"message":"Value at '/title' failed to satisfy constraint: Member must not be null","path":"/title"}]}
+PUT /notes/a1: 400 SerializationException {"message":"expected a string"}
+PUT /notes/a1: 400 SerializationException {"message":"a union takes exactly one member"}
+PUT /notes/a1: 400 SerializationException {"message":"the body is not valid JSON"}
+PUT /notes/a1: 415 UnsupportedMediaTypeException {"message":"unsupported Content-Type"}
+GET /notes?limit=0: 400 ValidationException {"message":"1 validation error detected. Value at '/limit' failed to satisfy constraint: Member must be between 1 and 100, inclusive","fieldList":[{"message":"Value at '/limit' failed to satisfy constraint: Member must be between 1 and 100, inclusive","path":"/limit"}]}
+GET /notes?limit=many: 400 SerializationException {"message":"expected an integer in range"}
+GET /notes?limit=1&tag=to%2Ddo: 200  {"notes":[{"id":"a1","title":"first","stars":4,"tags":["work","to-do"],"content":{"text":"hello"}}]}
+DELETE /notes/a1: 404 UnknownOperationException {"message":"no operation matches the request"}

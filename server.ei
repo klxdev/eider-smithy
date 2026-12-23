@@ -1,0 +1,565 @@
+//! smithy.server: what the generated server code (`smithy-gen server`) is written against:
+//! reading a request strictly (a value of the wrong type is a `SerializationException`, a
+//! value that breaks a constraint trait a `ValidationException`), matching Smithy's URI
+//! patterns, and writing answers and errors as restJson1 and awsJson1_0/1_1 do. A server is
+//! an `http.Handler`, so it runs under `http.server` or `http.service` like any other.
+
+import core.sys
+import std.bytes
+import std.encoding
+import std.regex
+import std.strings
+import std.time
+import std.utf8
+import http
+import json
+import smithy.client
+import smithy.codec
+
+// ------------------------------------------------------------------ reading a request
+
+/// One broken constraint: the member's JSON-pointer path and what is wrong with it.
+pub type Failure = { path: String, message: String }
+
+/// What reading a request found wrong: the constraints it breaks, or why it can't be read.
+pub type Cx = { fails: List[Failure], bad: Option[String] }
+
+pub fn cx() -> Cx { Cx(List.new(), None) }
+
+/// The request can't be read (the first reason is kept).
+pub fn bad(inout c: Cx, why: str) {
+    if c.bad.is_none() { c.bad = Some(String.from(why)) }
+}
+
+/// The path of member or key `name` under `path`.
+pub fn at(path: String, name: String) -> String {
+    let mut p = path.copy()
+    p.push_str("/")
+    p.append(name.copy())
+    p
+}
+
+/// The path of list item `i` under `path`.
+pub fn item(path: String, i: u32) -> String { at(path, codec.int_text(i as i64)) }
+
+fn fail(inout c: Cx, path: String, lead: String, rest: String) {
+    let mut m = String.from("Value")
+    m.append(lead)
+    m.push_str(" at '")
+    m.append(path.copy())
+    m.push_str("' failed to satisfy constraint: ")
+    m.append(rest)
+    c.fails.push(Failure(path, m))
+}
+
+/// A required member is absent.
+pub fn missing(inout c: Cx, path: String) { fail(inout c, path, String.from(""), String.from("Member must not be null")) }
+
+fn joined(a: str, lo: String, b: str, hi: String, z: str) -> String {
+    let mut m = String.from(a)
+    m.append(lo.copy())
+    m.push_str(b)
+    m.append(hi.copy())
+    m.push_str(z)
+    m
+}
+
+fn one_bound(a: str, v: String) -> String { joined(a, v, "", String.from(""), "") }
+
+/// `@length`: `n` is the number of characters, bytes or items; a bound of -1 is absent.
+pub fn check_length(inout c: Cx, path: String, n: i64, lo: i64, hi: i64) {
+    if (lo < 0 || n >= lo) && (hi < 0 || n <= hi) { return }
+    let mut lead = String.from(" with length ")
+    lead.append(codec.int_text(n))
+    let rest = if lo >= 0 && hi >= 0 {
+        joined("Member must have length between ", codec.int_text(lo), " and ", codec.int_text(hi), ", inclusive")
+    } else if lo >= 0 {
+        one_bound("Member must have length greater than or equal to ", codec.int_text(lo))
+    } else {
+        one_bound("Member must have length less than or equal to ", codec.int_text(hi))
+    }
+    fail(inout c, path, lead, rest)
+}
+
+/// The number of characters of a string.
+pub fn chars(s: String) -> i64 {
+    let mut n: i64 = 0
+    for b in s.bytes() {
+        if (b & 192) != 128 { n += 1 }
+    }
+    n
+}
+
+/// `@range`: the bounds as the model writes them, empty when absent.
+pub fn check_range(inout c: Cx, path: String, v: f64, lo: str, hi: str) {
+    let low = lo.len() > 0 && v < codec.parse_f64(sys.lit(lo))
+    let high = hi.len() > 0 && v > codec.parse_f64(sys.lit(hi))
+    if !low && !high { return }
+    let rest = if lo.len() > 0 && hi.len() > 0 {
+        joined("Member must be between ", String.from(lo), " and ", String.from(hi), ", inclusive")
+    } else if lo.len() > 0 {
+        one_bound("Member must be greater than or equal to ", String.from(lo))
+    } else {
+        one_bound("Member must be less than or equal to ", String.from(hi))
+    }
+    fail(inout c, path, String.from(""), rest)
+}
+
+/// `@pattern`: a search, not a whole match (the pattern anchors itself if it means to).
+pub fn check_pattern(inout c: Cx, path: String, v: String, pattern: str) {
+    match regex.compile(pattern) {
+        Ok(re) => {
+            if re.is_match_bytes(v.bytes()) { return }
+        }
+        // a pattern this engine can't run rejects nothing
+        Err(_) => return
+    }
+    let mut rest = String.from("Member must satisfy regular expression pattern: ")
+    rest.push_str(pattern)
+    fail(inout c, path, String.from(""), rest)
+}
+
+/// An enum's value: `values` is the permitted ones.
+pub fn check_enum(inout c: Cx, path: String, v: String, values: List[String]) {
+    for x in values {
+        if x.copy() == v { return }
+    }
+    let mut rest = String.from("Member must satisfy enum value set: [")
+    for i in 0..values.len() {
+        if i > 0 { rest.push_str(", ") }
+        rest.append(values[i].copy())
+    }
+    rest.push_str("]")
+    fail(inout c, path, String.from(""), rest)
+}
+
+// ------------------------------------------------------------------ JSON values
+
+/// A request body as a JSON object; an empty one is `{}`.
+pub fn body_doc(inout c: Cx, body: List[u8]) -> json.Doc {
+    let empty = json.parse(sys.lit("{{}}")).unwrap()
+    if body.len() == 0 { return empty }
+    match json.parse(body) {
+        Ok(d) => {
+            if json.kind(d, d.root) != json.OBJECT {
+                bad(inout c, "the body is not a JSON object")
+                return empty
+            }
+            d
+        }
+        Err(_) => {
+            bad(inout c, "the body is not valid JSON")
+            empty
+        }
+    }
+}
+
+pub fn is_object(inout c: Cx, d: json.Doc, n: u32) -> bool {
+    if json.kind(d, n) == json.OBJECT { return true }
+    bad(inout c, "expected an object")
+    false
+}
+
+pub fn is_array(inout c: Cx, d: json.Doc, n: u32) -> bool {
+    if json.kind(d, n) == json.ARRAY { return true }
+    bad(inout c, "expected an array")
+    false
+}
+
+pub fn str_value(inout c: Cx, d: json.Doc, n: u32) -> String {
+    match json.as_str(d, n) {
+        Some(b) => text_string(inout c, b)
+        None => {
+            bad(inout c, "expected a string")
+            String.from("")
+        }
+    }
+}
+
+pub fn bool_value(inout c: Cx, d: json.Doc, n: u32) -> bool {
+    match json.as_bool(d, n) {
+        Some(b) => b
+        None => {
+            bad(inout c, "expected a boolean")
+            false
+        }
+    }
+}
+
+/// An integer in `lo..=hi`.
+pub fn int_value(inout c: Cx, d: json.Doc, n: u32, lo: i64, hi: i64) -> i64 {
+    match json.as_int(d, n) {
+        Some(x) => {
+            if x >= lo && x <= hi { return x }
+        }
+        None => {}
+    }
+    bad(inout c, "expected an integer in range")
+    0
+}
+
+pub fn float_value(inout c: Cx, d: json.Doc, n: u32) -> f64 {
+    match json.num_text(d, n) {
+        Some(t) => return codec.parse_f64(t)
+        None => {}
+    }
+    match json.as_str(d, n) {
+        Some(t) => {
+            if special_float(t.copy()) { return codec.parse_f64(t) }
+        }
+        None => {}
+    }
+    bad(inout c, "expected a number")
+    0.0
+}
+
+pub fn blob_value(inout c: Cx, d: json.Doc, n: u32) -> List[u8] {
+    match json.as_str(d, n) {
+        Some(t) => text_blob(inout c, t)
+        None => {
+            bad(inout c, "expected base64 text")
+            List.new()
+        }
+    }
+}
+
+/// A timestamp in a body: a number for epoch-seconds, else a string in format `f`.
+pub fn ts_value(inout c: Cx, d: json.Doc, n: u32, f: u8) -> time.Timestamp {
+    if f == codec.EPOCH_SECONDS {
+        match json.num_text(d, n) {
+            Some(t) => return text_ts(inout c, t, f)
+            None => {}
+        }
+    } else {
+        match json.as_str(d, n) {
+            Some(t) => return text_ts(inout c, t, f)
+            None => {}
+        }
+    }
+    bad(inout c, "expected a timestamp")
+    time.unix(0)
+}
+
+// ------------------------------------------------------------------ text values (labels, query, headers)
+
+pub fn text_string(inout c: Cx, b: List[u8]) -> String {
+    match String.from_bytes(b) {
+        Ok(s) => s
+        Err(_) => {
+            bad(inout c, "not UTF-8 text")
+            String.from("")
+        }
+    }
+}
+
+pub fn text_bool(inout c: Cx, b: List[u8]) -> bool {
+    if bytes.eq(b, sys.lit("true")) { return true }
+    if !bytes.eq(b, sys.lit("false")) { bad(inout c, "expected true or false") }
+    false
+}
+
+pub fn text_int(inout c: Cx, b: List[u8], lo: i64, hi: i64) -> i64 {
+    match strings.parse_i64(String.from_bytes(b).unwrap_or(String.from("?"))) {
+        Ok(x) => {
+            if x >= lo && x <= hi { return x }
+        }
+        Err(_) => {}
+    }
+    bad(inout c, "expected an integer in range")
+    0
+}
+
+fn special_float(b: List[u8]) -> bool {
+    bytes.eq(b, sys.lit("NaN")) || bytes.eq(b, sys.lit("Infinity")) || bytes.eq(b, sys.lit("-Infinity"))
+}
+
+fn number_text(b: List[u8]) -> bool {
+    match json.parse(b) {
+        Ok(d) => json.num_text(d, d.root).is_some()
+        Err(_) => false
+    }
+}
+
+pub fn text_float(inout c: Cx, b: List[u8]) -> f64 {
+    if special_float(b.copy()) || number_text(b.copy()) { return codec.parse_f64(b) }
+    bad(inout c, "expected a number")
+    0.0
+}
+
+pub fn text_blob(inout c: Cx, b: List[u8]) -> List[u8] {
+    match encoding.unbase64(b) {
+        Ok(x) => x
+        Err(_) => {
+            bad(inout c, "expected base64 text")
+            List.new()
+        }
+    }
+}
+
+/// A timestamp written in format `f` (and no other).
+pub fn text_ts(inout c: Cx, b: List[u8], f: u8) -> time.Timestamp {
+    let shaped = if f == codec.EPOCH_SECONDS {
+        number_text(b.copy()) && bytes.find_byte(b, 101, 0).is_none() && bytes.find_byte(b, 69, 0).is_none()
+    } else if f == codec.HTTP_DATE {
+        bytes.find_byte(b, 44, 0).is_some()
+    } else {
+        b.len() >= 20 && b[10] == 84
+    }
+    if shaped {
+        match codec.parse_ts(b) {
+            Some(t) => return t
+            None => {}
+        }
+    }
+    bad(inout c, "expected a timestamp")
+    time.unix(0)
+}
+
+// ------------------------------------------------------------------ the request line
+
+fn hex_value(b: u8) -> i32 {
+    if b >= 48 && b <= 57 { return b as i32 - 48 }
+    if b >= 65 && b <= 70 { return b as i32 - 55 }
+    if b >= 97 && b <= 102 { return b as i32 - 87 }
+    -1
+}
+
+/// Percent-decoding (a `+` stays a `+`); a malformed escape is kept as written.
+pub fn decode(b: List[u8]) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < b.len() {
+        if b[i] == 37 && i + 2 < b.len() && hex_value(b[i + 1]) >= 0 && hex_value(b[i + 2]) >= 0 {
+            out.push((hex_value(b[i + 1]) * 16 + hex_value(b[i + 2])) as u8)
+            i += 3
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    out
+}
+
+/// The decoded `(key, value)` pairs of a query string, in order.
+pub fn query_pairs(query: List[u8]) -> List[(List[u8], List[u8])] {
+    let mut out: List[(List[u8], List[u8])] = List.new()
+    for kv in bytes.split(query, 38) {
+        if kv.len() == 0 { continue }
+        match bytes.find_byte(kv, 61, 0) {
+            Some(k) => out.push((decode(bytes.slice(kv, 0, k)), decode(bytes.slice(kv, k + 1, kv.len()))))
+            None => out.push((decode(kv.copy()), List.new()))
+        }
+    }
+    out
+}
+
+/// Every value of query parameter `name`.
+pub fn query_all(q: List[(List[u8], List[u8])], name: str) -> List[List[u8]] {
+    let mut out: List[List[u8]] = List.new()
+    for (k, v) in q {
+        if bytes.eq(k.copy(), sys.lit(name)) { out.push(v.copy()) }
+    }
+    out
+}
+
+/// A matched route: how specific it is, and the labels' decoded values by their position in
+/// the pattern.
+pub type Match = { score: i64, labels: List[List[u8]] }
+
+/// Whether the request is for `method` and URI pattern `pattern` (`/a/{b}/{c+}?d=e`): the
+/// pattern's query literals must be present, and a greedy label takes as many segments as
+/// the rest of the pattern leaves it. The most literal match scores highest.
+pub fn route(r: http.Request, method: str, pattern: str) -> Option[Match] {
+    if !http.eq_s(r.method, method) { return None }
+    let pat = sys.lit(pattern)
+    let (path_pat, query_pat) = match bytes.find_byte(pat, 63, 0) {
+        Some(q) => (bytes.slice(pat, 0, q), bytes.slice(pat, q + 1, pat.len())),
+        None => (pat.copy(), List.new())
+    }
+    let ps = bytes.split(path_pat, 47)
+    let got = bytes.split(r.path.copy(), 47)
+    let mut score: i64 = 0
+    let mut labels: List[List[u8]] = List.new()
+    let mut i: usize = 0
+    let mut j: usize = 0
+    while i < ps.len() {
+        let p = ps[i].copy()
+        if p.len() >= 2 && p[0] == 123 && p[p.len() - 1] == 125 {
+            if p[p.len() - 2] == 43 {
+                let after = ps.len() - i - 1
+                if got.len() < j + after + 1 { return None }
+                let take = got.len() - j - after
+                let mut v: List[u8] = List.new()
+                for k in 0..take {
+                    if k > 0 { v.push(47) }
+                    bytes.append(inout v, got[j + k].copy())
+                }
+                if v.len() == 0 { return None }
+                labels.push(decode(v))
+                j += take
+                score += 1
+            } else {
+                if j >= got.len() || got[j].len() == 0 { return None }
+                labels.push(decode(got[j].copy()))
+                j += 1
+                score += 100
+            }
+        } else {
+            if j >= got.len() || !bytes.eq(decode(got[j].copy()), p) { return None }
+            j += 1
+            score += 1000000
+        }
+        i += 1
+    }
+    if j != got.len() { return None }
+    let q = query_pairs(r.query.copy())
+    for (k, v) in query_pairs(query_pat) {
+        let mut hit = false
+        for (gk, gv) in q {
+            if bytes.eq(gk.copy(), k.copy()) && (v.len() == 0 || bytes.eq(gv.copy(), v.copy())) { hit = true }
+        }
+        if !hit { return None }
+        score += 10000
+    }
+    Some(Match(score, labels))
+}
+
+// ------------------------------------------------------------------ answers
+
+fn content_type(p: client.Protocol) -> str {
+    match p {
+        client.AwsJson1_0 => "application/x-amz-json-1.0"
+        client.AwsJson1_1 => "application/x-amz-json-1.1"
+        _ => "application/json"
+    }
+}
+
+/// A response with no body yet.
+pub fn response(status: i32) -> http.Response { http.response(status) }
+
+/// Adds header `name`.
+pub fn put_header(inout r: http.Response, name: List[u8], value: List[u8]) {
+    r.headers.push(http.Header(name, value))
+}
+
+/// Sets `body`, as `ct` unless a Content-Type is already set.
+pub fn put_body(inout r: http.Response, ct: str, body: List[u8]) {
+    if http.find_s(r.headers, "Content-Type").is_none() { put_header(inout r, sys.lit("Content-Type"), sys.lit(ct)) }
+    r.body = body
+}
+
+/// Sets the protocol's JSON body.
+pub fn put_json(inout r: http.Response, p: client.Protocol, body: List[u8]) { put_body(inout r, content_type(p), body) }
+
+/// The error `name` (`id` its shape id) with the members `body` (a JSON object): restJson1
+/// names it in `X-Amzn-Errortype`, awsJson in the body's `__type`.
+pub fn error(p: client.Protocol, status: i32, name: str, id: str, body: List[u8]) -> http.Response {
+    let mut r = response(status)
+    match p {
+        client.AwsJson1_0 | client.AwsJson1_1 => {
+            let mut b = sys.lit("{{\"__type\":")
+            bytes.append(inout b, json.quote(sys.lit(id)))
+            if body.len() > 2 { b.push(44) }
+            if body.len() > 1 { bytes.append(inout b, bytes.slice(body, 1, body.len())) } else { b.push(125) }
+            put_json(inout r, p, b)
+        }
+        _ => {
+            put_header(inout r, sys.lit("X-Amzn-Errortype"), sys.lit(name))
+            put_json(inout r, p, body)
+        }
+    }
+    r
+}
+
+fn message_error(p: client.Protocol, status: i32, name: str, message: String) -> http.Response {
+    let mut w = json.writer()
+    w.begin_object()
+    w.key(sys.lit("message"))
+    w.string(message.bytes())
+    w.end_object()
+    error(p, status, name, name, w.out)
+}
+
+/// Smithy's `ValidationException` for the failures.
+pub fn validation(p: client.Protocol, fails: List[Failure]) -> http.Response {
+    let mut m = codec.int_text(fails.len() as i64)
+    m.push_str(" validation error")
+    if fails.len() != 1 { m.push_str("s") }
+    m.push_str(" detected. ")
+    for i in 0..fails.len() {
+        if i > 0 { m.push_str("; ") }
+        m.append(fails[i].message.copy())
+    }
+    let mut w = json.writer()
+    w.begin_object()
+    w.key(sys.lit("message"))
+    w.string(m.bytes())
+    w.key(sys.lit("fieldList"))
+    w.begin_array()
+    for f in fails {
+        w.begin_object()
+        w.key(sys.lit("message"))
+        w.string(f.message.bytes())
+        w.key(sys.lit("path"))
+        w.string(f.path.bytes())
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    error(p, 400, "ValidationException", "smithy.framework#ValidationException", w.out)
+}
+
+/// The answer to a request `c` found wrong, if it did.
+pub fn rejected(p: client.Protocol, c: Cx) -> Option[http.Response] {
+    match c.bad {
+        Some(why) => return Some(message_error(p, 400, "SerializationException", why.copy()))
+        None => {}
+    }
+    if c.fails.len() > 0 { return Some(validation(p, c.fails.copy())) }
+    None
+}
+
+pub fn unknown_operation(p: client.Protocol) -> http.Response {
+    message_error(p, 404, "UnknownOperationException", String.from("no operation matches the request"))
+}
+
+/// The handler failed for a reason the model doesn't name. The reason is not sent.
+pub fn internal(p: client.Protocol) -> http.Response {
+    message_error(p, 500, "InternalFailure", String.from("internal failure"))
+}
+
+fn media_type(v: List[u8]) -> List[u8] {
+    let t = match bytes.find_byte(v, 59, 0) {
+        Some(k) => bytes.slice(v, 0, k)
+        None => v
+    }
+    codec.lower(bytes.trim(t))
+}
+
+/// 415 when the request's body is said to be something other than `want` (`""`: anything);
+/// 406 when its Accept admits neither `*/*` nor `give`.
+pub fn negotiate(p: client.Protocol, r: http.Request, want: str, give: str) -> Option[http.Response] {
+    if want.len() > 0 && r.body.len() > 0 {
+        let got = media_type(http.find_s(r.headers, "content-type").unwrap_or(List.new()))
+        if !bytes.eq(got, sys.lit(want)) {
+            return Some(message_error(p, 415, "UnsupportedMediaTypeException", String.from("unsupported Content-Type")))
+        }
+    }
+    if give.len() > 0 {
+        match http.find_s(r.headers, "accept") {
+            Some(a) => {
+                let g = sys.lit(give)
+                let family = bytes.slice(g, 0, bytes.find_byte(g, 47, 0).unwrap_or(0) + 1)
+                let mut any = family.copy()
+                any.push(42)
+                for one in bytes.split(a, 44) {
+                    let t = media_type(one)
+                    if bytes.eq(t.copy(), g.copy()) || bytes.eq(t.copy(), any.copy()) || bytes.eq(t, sys.lit("*/*")) { return None }
+                }
+                return Some(message_error(p, 406, "NotAcceptableException", String.from("the response can't be made as Accept asks")))
+            }
+            None => {}
+        }
+    }
+    None
+}

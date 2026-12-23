@@ -1,0 +1,116 @@
+// The generated client against the generated server, over a loopback connection, and the
+// requests a generated client can't make: what the server refuses, and with what.
+
+import core.sys
+import std.bytes
+import std.io
+import std.net
+import std.task
+import std.time
+import http
+import http.client as web
+import http.server as listener
+import smithy.client as smithy
+import notes.client
+import notes.server
+import notes.store
+
+fn s(x: str) -> String { String.from(x) }
+
+fn say(label: str, v: String) uses io {
+    let mut l = String.from(label)
+    l.push_str(": ")
+    l.append(v)
+    io.outln(l.bytes())
+}
+
+fn raw(port: i32, method: str, target: str, ct: str, body: str) uses io, net, clock {
+    let mut req = http.request(method, sys.lit(target))
+    if ct.len() > 0 { req.headers.push(http.Header(sys.lit("Content-Type"), sys.lit(ct))) }
+    req.body = sys.lit(body)
+    req.keep_alive = false
+    match web.fetch(net.ipv4(127, 0, 0, 1, port), req, time.after_ms(20000)) {
+        Ok(r) => {
+            let kind = String.from_bytes(http.find_s(r.headers, "x-amzn-errortype").unwrap_or(List.new())).unwrap()
+            let text = String.from_bytes(r.body.copy()).unwrap()
+            io.outln("{method} {target}: {r.status} {kind} {text}".bytes())
+        }
+        Err(e) => say("error", e)
+    }
+}
+
+fn calls(port: i32) uses net, io, clock, threads, fs {
+    let c = client.new("http://127.0.0.1:{port}").unwrap()
+    let mut put = client.new_put_note_input(s("a1"), s("first"))
+    put.stars = Some(4)
+    put.tags = List[s("work"), s("to-do")]
+    put.content = Some(client.Content_text(s("hello")))
+    put.author = Some(s("sam"))
+    for _ in 0..2 {
+        match client.put_note(c, put.copy()) {
+            Ok(o) => say("put", "{o.id} replaced={o.replaced.unwrap_or(false)}")
+            Err(e) => say("put", smithy.error_text(e))
+        }
+    }
+    let mut second = client.new_put_note_input(s("b2"), s("second"))
+    second.content = Some(client.Content_items(List[s("milk"), s("eggs")]))
+    match client.put_note(c, second) {
+        Ok(o) => say("put", o.id)
+        Err(e) => say("put", smithy.error_text(e))
+    }
+    match client.get_note(c, client.new_get_note_input(s("a1"))) {
+        Ok(o) => {
+            let n = o.note
+            let text = match n.content.copy() {
+                Some(x) => match x {
+                    client.Content_text(t) => t
+                    _ => s("?")
+                }
+                None => s("none")
+            }
+            say("get", "{n.title} stars={n.stars.unwrap_or(0)} tags={n.tags.len()} content={text}")
+        }
+        Err(e) => say("get", smithy.error_text(e))
+    }
+    let mut list = client.new_list_notes_input()
+    list.tag = Some(s("work"))
+    list.limit = Some(10)
+    match client.list_notes(c, list) {
+        Ok(o) => say("list", "{o.notes.len()}")
+        Err(e) => say("list", smithy.error_text(e))
+    }
+    match client.get_note(c, client.new_get_note_input(s("zz"))) {
+        Ok(_) => say("get", s("found"))
+        Err(e) => say("get", smithy.error_text(e))
+    }
+    put.author = Some(s("nobody"))
+    match client.put_note(c, put.copy()) {
+        Ok(_) => say("put", s("allowed"))
+        Err(e) => say("put", smithy.error_text(e))
+    }
+
+    raw(port, "PUT", "/notes/a1", "application/json", r#"{"title":""}"#)
+    raw(port, "PUT", "/notes/NO", "application/json", r#"{"title":"x","stars":9,"tags":["ok","Not OK"]}"#)
+    raw(port, "PUT", "/notes/a1", "application/json", r#"{}"#)
+    raw(port, "PUT", "/notes/a1", "application/json", r#"{"title":5}"#)
+    raw(port, "PUT", "/notes/a1", "application/json", r#"{"title":"x","content":{"text":"a","items":[]}}"#)
+    raw(port, "PUT", "/notes/a1", "application/json", r#"{"title":"#)
+    raw(port, "PUT", "/notes/a1", "text/plain", r#"{"title":"x"}"#)
+    raw(port, "GET", "/notes?limit=0", "", "")
+    raw(port, "GET", "/notes?limit=many", "", "")
+    raw(port, "GET", "/notes?limit=1&tag=to%2Ddo", "", "")
+    raw(port, "DELETE", "/notes/a1", "", "")
+}
+
+fn main() uses io, net, clock, threads, fs {
+    let mut cfg = listener.config()
+    cfg.log = None
+    let srv = listener.listen(net.ipv4(127, 0, 0, 1, 0), cfg).unwrap()
+    let h = server.handler(store.new())
+    let tok = task.root()
+    let t = tok
+    let th = spawn(|| -> listener.Stats { srv.serve(h, t).unwrap() })
+    calls(srv.port())
+    tok.cancel()
+    let _stats = th.join()
+}

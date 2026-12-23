@@ -1,0 +1,70 @@
+//! notes.store: the example's handler, keeping notes in memory.
+
+import std.sync
+import notes.server
+
+/// The notes by id, shared by every connection.
+pub type Store = { notes: sync.Lock[Map[String, server.Note]] }
+
+pub fn new() -> Store {
+    let empty: Map[String, server.Note] = Map.new()
+    Store(sync.lock(empty))
+}
+
+impl server.NotesService for Store {
+    fn put_note(self, input: server.PutNoteInput) -> Result[server.PutNoteOutput, server.PutNoteError] {
+        // `Forbidden` is the service's error: any operation can answer it
+        match input.author.copy() {
+            Some(a) => {
+                if a == String.from("nobody") {
+                    return Err(server.PutNoteError_Forbidden(server.Forbidden(Some(String.from("nobody can't write")))))
+                }
+            }
+            None => {}
+        }
+        let note = server.Note(input.id.copy(), input.title.copy(), input.stars, input.tags.copy(), input.content.copy())
+        let id = input.id.copy()
+        let replaced = self.notes.modify(|inout m: Map[String, server.Note]| -> bool {
+            let had = m.contains(id.copy())
+            m.insert(id.copy(), note.copy())
+            had
+        })
+        Ok(server.PutNoteOutput(input.id.copy(), Some(replaced)))
+    }
+
+    fn get_note(self, input: server.GetNoteInput) -> Result[server.GetNoteOutput, server.GetNoteError] {
+        match self.notes.get().get(input.id.copy()) {
+            Some(n) => Ok(server.GetNoteOutput(n))
+            None => {
+                let mut msg = String.from("no note ")
+                msg.append(input.id.copy())
+                Err(server.GetNoteError_NoSuchNote(server.NoSuchNote(msg)))
+            }
+        }
+    }
+
+    fn list_notes(self, input: server.ListNotesInput) -> Result[server.ListNotesOutput, server.ListNotesError] {
+        let limit = input.limit.unwrap_or(100)
+        let mut out: List[server.Note] = List.new()
+        for id in ["a1", "b2", "c3"] {
+            if out.len() as i32 >= limit { break }
+            match self.notes.get().get(String.from(id)) {
+                Some(n) => {
+                    let wanted = match input.tag.copy() {
+                        Some(t) => {
+                            let mut hit = false
+                            for x in n.tags {
+                                if x.copy() == t { hit = true }
+                            }
+                            hit
+                        }
+                        None => true
+                    }
+                    if wanted { out.push(n) }
+                }
+                None => {}
+            }
+        }
+        Ok(server.ListNotesOutput(out))
+    }
+}

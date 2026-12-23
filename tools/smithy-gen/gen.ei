@@ -64,7 +64,7 @@ fn ws(inout o: String, x: String) {
 
 fn blank(inout o: String) { o.push_byte(10) }
 
-fn pad(n: i32) -> String {
+pub fn pad(n: i32) -> String {
     let mut p = String.from("")
     let mut i = 0
     while i < n {
@@ -74,8 +74,8 @@ fn pad(n: i32) -> String {
     p
 }
 
-fn commas(xs: List[String]) -> String { join(xs, ", ") }
-fn bars(xs: List[String]) -> String { join(xs, " | ") }
+pub fn commas(xs: List[String]) -> String { join(xs, ", ") }
+pub fn bars(xs: List[String]) -> String { join(xs, " | ") }
 fn jd_n(g: Gen, sid: String) -> String { jd_value(g, "n", sid) }
 fn xd_n(g: Gen, sid: String) -> String { xd_value(g, "n", sid) }
 pub fn list_target(g: Gen, sid: String) -> String { part(g, sid, "member").target }
@@ -200,7 +200,7 @@ pub fn snake(name: String) -> String {
     out
 }
 
-fn alnum_only(x: String) -> String {
+pub fn alnum_only(x: String) -> String {
     let mut out: List[u8] = List.new()
     for c in x.bytes() {
         if is_alnum(c) { out.push(c) }
@@ -482,7 +482,7 @@ pub fn members(g: Gen, sid: String) -> List[model.Member] {
     }
 }
 
-fn shape_traits(g: Gen, sid: String) -> List[model.Trait] {
+pub fn shape_traits(g: Gen, sid: String) -> List[model.Trait] {
     if is_prelude(sid.copy()) { return List.new() }
     match index_of(g, sid) {
         Some(k) => g.m.shapes[k].traits.copy()
@@ -491,7 +491,7 @@ fn shape_traits(g: Gen, sid: String) -> List[model.Trait] {
 }
 
 /// A list's `member`, a map's `key` or `value`.
-fn part(g: Gen, sid: String, name: str) -> model.Member {
+pub fn part(g: Gen, sid: String, name: str) -> model.Member {
     match index_of(g, sid.copy()) {
         Some(k) => {
             for x in g.m.shapes[k].members {
@@ -503,7 +503,7 @@ fn part(g: Gen, sid: String, name: str) -> model.Member {
     model.Member(String.from(name), String.from("smithy.api#Unit"), List.new())
 }
 
-fn shape_prop(g: Gen, sid: String, key: str) -> Option[u32] {
+pub fn shape_prop(g: Gen, sid: String, key: str) -> Option[u32] {
     match index_of(g, sid) {
         Some(k) => {
             for p in g.m.shapes[k].props {
@@ -526,7 +526,7 @@ pub fn io_target(g: Gen, oid: String, key: str) -> String {
     }
 }
 
-fn targets(g: Gen, node: u32) -> List[String] {
+pub fn targets(g: Gen, node: u32) -> List[String] {
     let mut out: List[String] = List.new()
     let d = g.m.doc
     if json.kind(d, node) == json.ARRAY {
@@ -651,7 +651,7 @@ fn reachable(g: Gen) -> List[String] {
     order
 }
 
-fn mark(g: Gen, sid: String, inout into: Map[String, bool]) {
+pub fn mark(g: Gen, sid: String, inout into: Map[String, bool]) {
     if sid.is_empty() || is_prelude(sid.copy()) || into.contains(sid.copy()) { return }
     into.insert(sid.copy(), true)
     let k = match index_of(g, sid.copy()) {
@@ -790,6 +790,28 @@ pub fn new_gen(m: model.Model, svc_id: String, opts: Options) -> Result[Gen, Str
     Ok(g)
 }
 
+/// The generator for a server: `errors` (error structures) get types too, and the
+/// serializers are the ones of what a server writes, the outputs and the errors.
+pub fn with_errors(g0: Gen, errors: List[String]) -> Gen {
+    let mut g = g0.copy()
+    let mut seen: Map[String, bool] = Map.new()
+    let mut order: List[String] = List.new()
+    for oid in g.ops {
+        visit(g, io_target(g, oid.copy(), "input"), inout seen, inout order)
+        visit(g, io_target(g, oid.copy(), "output"), inout seen, inout order)
+    }
+    for e in errors { visit(g, e.copy(), inout seen, inout order) }
+    g.boxed = find_cycles(g, order.copy())
+    g.names = assign_names(g, order.copy())
+    let mut written: Map[String, bool] = Map.new()
+    for oid in g.ops { mark(g, io_target(g, oid.copy(), "output"), inout written) }
+    for e in errors { mark(g, e.copy(), inout written) }
+    g.ins = written
+    g.outs = Map.new()
+    g.shapes = order
+    g
+}
+
 /// The service's traits.
 pub fn service_traits(g: Gen) -> List[model.Trait] { shape_traits(g, g.svc_id.copy()) }
 
@@ -869,7 +891,7 @@ pub fn unit_variant(g: Gen, owner: String, mem: model.Member) -> bool {
     is(kind(g, t.copy()), "structure") && members(g, t).len() == 0
 }
 
-fn ts_format(g: Gen, mtraits: List[model.Trait], sid: String, dflt: str) -> String {
+pub fn ts_format(g: Gen, mtraits: List[model.Trait], sid: String, dflt: str) -> String {
     let f = match trait_str(g, mtraits, "smithy.api#timestampFormat") {
         Some(x) => x
         None => match trait_str(g, shape_traits(g, sid), "smithy.api#timestampFormat") {
@@ -882,14 +904,14 @@ fn ts_format(g: Gen, mtraits: List[model.Trait], sid: String, dflt: str) -> Stri
     s("codec.DATE_TIME")
 }
 
-fn emit_doc(inout o: String, d: Option[String]) {
+pub fn emit_doc(inout o: String, d: Option[String]) {
     match d {
         Some(x) => ws(inout o, "/// {x}")
         None => {}
     }
 }
 
-fn emit_types(g: Gen, inout o: String) {
+pub fn emit_types(g: Gen, inout o: String) {
     for sid in g.shapes {
         let k = kind(g, sid.copy())
         if !is_aggr(k.copy()) { continue }
@@ -920,7 +942,7 @@ fn emit_types(g: Gen, inout o: String) {
     }
 }
 
-fn emit_ctors(g: Gen, inout o: String) {
+pub fn emit_ctors(g: Gen, inout o: String) {
     for sid in g.shapes {
         if !is(kind(g, sid.copy()), "structure") { continue }
         let name = type_name(g, sid.copy())
@@ -956,14 +978,14 @@ fn emit_ctors(g: Gen, inout o: String) {
 
 // ------------------------------------------------------------------ JSON
 
-fn json_name(g: Gen, mem: model.Member) -> String {
+pub fn json_name(g: Gen, mem: model.Member) -> String {
     if is(g.opts.proto.copy(), "RestJson1") {
         return trait_str(g, mem.traits.copy(), "smithy.api#jsonName").unwrap_or(mem.name.copy())
     }
     mem.name.copy()
 }
 
-fn coll_fn(sid: String) -> String {
+pub fn coll_fn(sid: String) -> String {
     if is_prelude(sid.copy()) { return local(sid) }
     "C{alnum_only(local(sid))}"
 }
@@ -1009,7 +1031,7 @@ fn jd_value(g: Gen, n: str, sid: String) -> String {
     "jd_{type_name(g, sid)}(d, {n})"
 }
 
-fn emit_json(g: Gen, inout o: String) {
+pub fn emit_json(g: Gen, inout o: String) {
     for sid in g.shapes {
         let k = kind(g, sid.copy())
         let ser = g.ins.contains(sid.copy())
@@ -1669,7 +1691,7 @@ fn rest(g: Gen) -> bool { is(g.opts.proto.copy(), "RestJson1") || is(g.opts.prot
 
 /// Whether a member is bound to the HTTP message rather than the body; in an output, labels
 /// and query bindings mean nothing (the member is in the body).
-fn rest_bound_out(g: Gen, mem: model.Member) -> bool {
+pub fn rest_bound_out(g: Gen, mem: model.Member) -> bool {
     if !rest(g) { return false }
     for t in ["smithy.api#httpHeader", "smithy.api#httpPrefixHeaders", "smithy.api#httpPayload", "smithy.api#httpResponseCode"] {
         if has(mem.traits.copy(), t) { return true }
@@ -1677,7 +1699,7 @@ fn rest_bound_out(g: Gen, mem: model.Member) -> bool {
     false
 }
 
-fn rest_bound(g: Gen, mem: model.Member) -> bool {
+pub fn rest_bound(g: Gen, mem: model.Member) -> bool {
     if !rest(g) { return false }
     for t in ["smithy.api#httpLabel", "smithy.api#httpQuery", "smithy.api#httpHeader", "smithy.api#httpPrefixHeaders",
               "smithy.api#httpPayload", "smithy.api#httpResponseCode", "smithy.api#httpQueryParams"] {
@@ -1686,7 +1708,7 @@ fn rest_bound(g: Gen, mem: model.Member) -> bool {
     false
 }
 
-fn text_of(g: Gen, expr: String, sid: String, mtraits: List[model.Trait], default_ts: str) -> String {
+pub fn text_of(g: Gen, expr: String, sid: String, mtraits: List[model.Trait], default_ts: str) -> String {
     let k = kind(g, sid.copy())
     if is_strish(k.copy()) { return "{expr}.copy()" }
     if is(k.copy(), "boolean") { return "codec.bool_text({expr})" }
@@ -1697,17 +1719,17 @@ fn text_of(g: Gen, expr: String, sid: String, mtraits: List[model.Trait], defaul
     "codec.ts_text({expr}, {ts_format(g, mtraits, sid, default_ts)})"
 }
 
-fn media_string(g: Gen, sid: String) -> bool {
+pub fn media_string(g: Gen, sid: String) -> bool {
     is(kind(g, sid.copy()), "string") && has(shape_traits(g, sid), "smithy.api#mediaType")
 }
 
 /// A header's value: text_of, but a string with a media type is base64.
-fn header_text(g: Gen, expr: String, sid: String, mtraits: List[model.Trait]) -> String {
+pub fn header_text(g: Gen, expr: String, sid: String, mtraits: List[model.Trait]) -> String {
     if media_string(g, sid.copy()) { return "codec.blob_text({expr}.bytes())" }
     text_of(g, expr, sid, mtraits, "http-date")
 }
 
-fn is_http_date_list(g: Gen, et: model.Member) -> bool {
+pub fn is_http_date_list(g: Gen, et: model.Member) -> bool {
     is(kind(g, et.target.copy()), "timestamp") && is(ts_format(g, et.traits.copy(), et.target.copy(), "http-date"), "codec.HTTP_DATE")
 }
 
@@ -2084,7 +2106,7 @@ fn parse_body(inout o: String, var: str, parse: str) {
     w(inout o, r#"    }"#)
 }
 
-fn lower(b: List[u8]) -> List[u8] {
+pub fn lower(b: List[u8]) -> List[u8] {
     let mut out: List[u8] = List.new()
     for c in b {
         if is_upper(c) { out.push(c + 32) } else { out.push(c) }
