@@ -66,7 +66,9 @@ done
 for m in tools/smithy-gen/tests/refused/*.smithy; do
   [ -x "$gen" ] || break
   want=$(sed -n 's/^\/\/ refused: //p' "$m")
-  for side in client server; do
+  # `// refused for: server`: a client is generated all the same
+  sides=$(sed -n 's/^\/\/ refused for: //p' "$m")
+  for side in ${sides:-client server}; do
     if got=$("$gen" $side -o "$here/target/refused.ei" "$m" 2>&1); then
       echo "FAIL smithy-gen $side $m (generated, but should be refused)"; fail=1
     elif printf '%s\n' "$got" | grep -qF -- "$want"; then

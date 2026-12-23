@@ -971,7 +971,8 @@ fn emit_secured_entry(g: gen.Gen, inout o: String, pl: authplan.Plan, svc: Strin
                     let ps = strings(x.prefixes.copy())
                     let ls = strings(x.lists.copy())
                     let open = if x.open { "true" } else { "false" }
-                    ws(inout o, "        if authn.has_sigv4(r.copy()) {{ return authn.sigv4_request(v.sigv4, {n}, r.copy(), {hs}, {ps}, {ls}, {open}) }}")
+                    let ss = strings(x.scalars.copy())
+                    ws(inout o, "        if authn.has_sigv4(r.copy()) {{ return authn.sigv4_request(v.sigv4, {n}, r.copy(), {hs}, {ps}, {ls}, {open}, {ss}) }}")
                     challenges.push(s("AWS4-HMAC-SHA256"))
                 }
             }
@@ -1041,7 +1042,7 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String], aut
         w(inout o, line)
     }
     if gen.cbor(g) { w(inout o, "import smithy.cbor") }
-    let pl = if auth { authplan.plan(g)? } else { authplan.Plan(List.new(), List.new(), false, s(""), s(""), s("")) }
+    let pl = if auth { authplan.plan(g, true)? } else { authplan.Plan(List.new(), List.new(), false, s(""), s(""), s("")) }
     let secured = authplan.any(pl)
     if secured {
         w(inout o, "import http.auth")

@@ -1,4 +1,5 @@
 // refused: unknown or unsupported trait
+// refused for: server
 $version: "2"
 
 namespace example.refused

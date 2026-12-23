@@ -180,6 +180,22 @@ fn signed_with(body: str, target: str, more: List[http.Header]) -> http.Request 
     req
 }
 
+// as `signed_with`, at a target built at run time
+fn signed_to(target: String) -> http.Request uses clock {
+    let creds = authn.SigV4Credentials(sys.lit("AKIDEXAMPLE"), sys.lit("long-secret"), List.new(), sys.lit("eu-west-1"))
+    let mut headers: List[http.Header] = List[hdr("Content-Type", "application/json")]
+    let mut url = sys.lit("http://vault.example")
+    bytes.append(inout url, target.bytes())
+    authn.sign(creds, sys.lit("vault"), sys.lit("POST"), url, inout headers, sys.lit("{{}}"), sigv4.stamp(time.now_utc()))
+    let mut req = http.request("POST", sys.lit("/sign/x"))
+    let q = bytes.find_byte(target.bytes(), 63, 0).unwrap()
+    req.query = bytes.slice(target.bytes(), q + 1, target.len())
+    headers.push(hdr("Host", "vault.example"))
+    req.headers = headers
+    req.body = sys.lit("{{}}")
+    req
+}
+
 fn replace(r: http.Request, name: str, value: str) -> http.Request {
     let mut x = r.copy()
     let mut kept: List[http.Header] = List.new()
@@ -270,12 +286,20 @@ fn direct() uses io, clock {
     let none: List[String] = List.new()
     let agent: List[String] = List[s("User-Agent")]
     let added = replace(signed("{{}}", 0), "User-Agent", "added-later")
-    verdict("an input header added after signing", authn.sigv4_request(v, "vault", added, agent.copy(), none.copy(), none.copy(), false))
+    verdict("an input header added after signing", authn.sigv4_request(v, "vault", added, agent.copy(), none.copy(), none.copy(), false, none.copy()))
     let had = signed_with("{{}}", "/sign/x", List[hdr("User-Agent", "vault-cli")])
-    verdict("the same header, signed", authn.sigv4_request(v, "vault", had, agent, none.copy(), none.copy(), false))
+    verdict("the same header, signed", authn.sigv4_request(v, "vault", had, agent, none.copy(), none.copy(), false, none.copy()))
     let twice = signed_with("{{}}", "/sign/x?v=1&v=2", List.new())
-    verdict("a repeated list parameter", authn.sigv4_request(v, "vault", twice.copy(), none.copy(), none.copy(), List[s("v")], false))
-    verdict("a repeated parameter of an open map", authn.sigv4_request(v, "vault", twice, none.copy(), none.copy(), none.copy(), true))
+    verdict("a repeated list parameter", authn.sigv4_request(v, "vault", twice.copy(), none.copy(), none.copy(), List[s("v")], false, none.copy()))
+    verdict("a repeated parameter of an open map", authn.sigv4_request(v, "vault", twice.copy(), none.copy(), none.copy(), none.copy(), true, none.copy()))
+    verdict("an open map, a repeated single-valued parameter", authn.sigv4_request(v, "vault", twice, none.copy(), none.copy(), none.copy(), true, List[s("v")]))
+    let plain = signed_with("{{}}", "/sign/x", List.new())
+    let sized = replace(plain, "Content-Length", "2")
+    verdict("a prefix that takes in a transport header", authn.sigv4_request(v, "vault", sized, none.copy(), List[s("Co")], none.copy(), false, none.copy()))
+    let mut long = String.from("/sign/x?v=0")
+    for i in 1..301 { long.append("&v={i}") }
+    let many = signed_to(long)
+    verdict("a list of 301 values", authn.sigv4_request(v, "vault", many, none.copy(), none.copy(), List[s("v")], false, none.copy()))
 }
 
 // AWS's published SigV4 test suite: get-vanilla and get-vanilla-query-order-key-case

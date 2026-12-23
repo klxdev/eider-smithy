@@ -76,3 +76,6 @@ an input header added after signing: 401
 the same header, signed: signer
 a repeated list parameter: signer
 a repeated parameter of an open map: signer
+an open map, a repeated single-valued parameter: 401
+a prefix that takes in a transport header: signer
+a list of 301 values: signer

@@ -191,7 +191,10 @@ What to know before relying on it:
   other's requests.
 - **SigV4 and repeats.** A signed header may appear once: send a list as one comma-separated
   value. A query parameter may repeat only when the input reads it as a list, and the order of
-  its values is not signed.
+  its values is not signed. With `@httpQueryParams` of lists, any other name may repeat too,
+  but not one bound to a single value; at most 256 different names are taken. A header the
+  client's transport adds (`Content-Length`, `User-Agent`, `Accept-Encoding` and the like) need
+  not be signed to be read by a `@httpPrefixHeaders` prefix.
 - **SigV4 and prefix headers.** With an empty `@httpPrefixHeaders` prefix, the map also gets
   headers the transport adds after signing (such as `Accept-Encoding`); don't trust them.
 - **No rate limit** on failed attempts.

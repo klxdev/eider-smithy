@@ -239,7 +239,7 @@ fn authenticate(v: Verifiers, op: i32, r: http.Request) -> Result[authn.Caller, 
         return authn.unclaimed(r, false, false, "X-Api-Key", r#"ApiKey"#)
     }
     if op == 4 {
-        if authn.has_sigv4(r.copy()) { return authn.sigv4_request(v.sigv4, "vault", r.copy(), List[String.from("Vault-Mode")], List.new(), List.new(), false) }
+        if authn.has_sigv4(r.copy()) { return authn.sigv4_request(v.sigv4, "vault", r.copy(), List[String.from("Vault-Mode")], List.new(), List.new(), false, List[String.from("v")]) }
         return authn.unclaimed(r, false, false, "X-Api-Key", r#"AWS4-HMAC-SHA256"#)
     }
     if op == 5 {

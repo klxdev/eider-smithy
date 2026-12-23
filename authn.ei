@@ -251,22 +251,27 @@ fn our_host(hosts: List[String], host: List[u8]) -> bool {
     false
 }
 
+fn has_string(xs: List[String], k: List[u8]) -> bool {
+    for x in xs {
+        if bytes.eq(x.bytes(), k) { return true }
+    }
+    false
+}
+
 // The signature covers the query sorted, so the order of a repeated parameter is not signed: a
-// repeat is taken only for a parameter the input reads as a list.
-fn ambiguous_query(query: List[u8], lists: List[String], open: bool) -> bool {
+// repeat is taken only for a parameter the input reads as a list, or, with `open`, one it
+// does not read as a single value (`scalars`). No more than 256 different names are taken.
+fn ambiguous_query(query: List[u8], lists: List[String], open: bool, scalars: List[String]) -> bool {
     let mut seen: List[List[u8]] = List.new()
     for part in bytes.split(query, 38) {
         if part.len() == 0 { continue }
         let k = sigv4.uri_decode(query_key(part))
-        if has_name(seen.copy(), k.copy()) && !open {
-            let mut listed = false
-            for x in lists {
-                if bytes.eq(x.bytes(), k) { listed = true }
-            }
-            if !listed { return true }
+        if !has_name(seen.copy(), k.copy()) {
+            if seen.len() >= 256 { return true }
+            seen.push(k)
+        } else if !has_string(lists.copy(), k.copy()) && (!open || has_string(scalars.copy(), k)) {
+            return true
         }
-        if seen.len() > 256 { return true }
-        seen.push(k)
     }
     false
 }
@@ -330,7 +335,8 @@ fn must_sign(n: List[u8], names: List[String], prefixes: List[String]) -> bool {
         if bytes.eq(n, sigv4.lower(x.bytes())) { return true }
     }
     for x in prefixes {
-        if x.len() > 0 && bytes.starts_with(n, sigv4.lower(x.bytes())) { return true }
+        // (not what the client's transport adds after signing)
+        if x.len() > 0 && !in_transit(n) && !bytes.eq(n, sys.lit("accept-encoding")) && bytes.starts_with(n, sigv4.lower(x.bytes())) { return true }
     }
     // (the client's transport adds Accept-Encoding after signing)
     if in_transit(n) || bytes.eq(n, sys.lit("accept-encoding")) { return false }
@@ -349,14 +355,14 @@ fn must_sign(n: List[u8], names: List[String], prefixes: List[String]) -> bool {
 /// (unsigned and chunk-signed payloads are refused), and every header it carries that is an
 /// `x-amz-` one, `Content-Type`, `Content-Encoding`, or one the operation's input is read from
 /// (`names` and `prefixes`). Its path must have no `.`, `..` or empty segment.
-pub fn sigv4_request(v: SigV4, service: str, r: http.Request, names: List[String], prefixes: List[String], lists: List[String], open: bool) -> Result[Caller, Refusal] uses clock {
+pub fn sigv4_request(v: SigV4, service: str, r: http.Request, names: List[String], prefixes: List[String], lists: List[String], open: bool, scalars: List[String]) -> Result[Caller, Refusal] uses clock {
     let challenge = sigv4.ALGORITHM
     let no: Result[Caller, Refusal] = Err(denied(challenge))
     let value = match authorization(r) {
         Some(x) => x
         None => return no
     }
-    if !plain_path(r.path.copy()) || ambiguous_query(r.query.copy(), lists, open) { return no }
+    if !plain_path(r.path.copy()) || ambiguous_query(r.query.copy(), lists, open, scalars) { return no }
     let s = match parse_signed(value) {
         Some(x) => x
         None => return no
