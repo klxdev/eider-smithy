@@ -108,6 +108,66 @@ pub type Target = { name: String, model_dir: String, service: Option[String], he
 
 pub fn target(name: String, model_dir: String) -> Target { Target(name, model_dir, None, None) }
 
+/// `aws.sqs`'s message checksum checks (`gen.Options.checked`), on `aws.message_md5`.
+const SQS_CHECKS: str = r"""
+// The MD5 checksums SQS returns against the messages (`Config.with_message_checksums`): what
+// was sent is compared with what SQS says it got, what is received with what came with it.
+fn md5_attributes(m: Option[Map[String, MessageAttributeValue]]) -> List[message_md5.Attribute] {
+    let mut out: List[message_md5.Attribute] = List.new()
+    for (k, v) in m.unwrap_or(Map.new()).entries() {
+        out.push(message_md5.Attribute(k.copy(), v.data_type.copy(), v.string_value.copy(), v.binary_value.copy(), v.string_list_values.copy().unwrap_or(List.new()), v.binary_list_values.copy().unwrap_or(List.new())))
+    }
+    out
+}
+
+fn md5_system_attributes(m: Option[Map[String, MessageSystemAttributeValue]]) -> List[message_md5.Attribute] {
+    let mut out: List[message_md5.Attribute] = List.new()
+    for (k, v) in m.unwrap_or(Map.new()).entries() {
+        out.push(message_md5.Attribute(k.copy(), v.data_type.copy(), v.string_value.copy(), v.binary_value.copy(), v.string_list_values.copy().unwrap_or(List.new()), v.binary_list_values.copy().unwrap_or(List.new())))
+    }
+    out
+}
+
+fn check_send_message(c: Client, input: SendMessageRequest, out: SendMessageResult) -> Result[(), client.Error] {
+    if !c.cfg.message_checksums { return Ok(()) }
+    let mut bad: List[String] = List.new()
+    let id = out.message_id.copy().unwrap_or(String.from("?"))
+    message_md5.check_body(inout bad, id.copy(), input.message_body.copy(), out.md5_of_message_body.copy())
+    message_md5.check_attributes(inout bad, "attributes", id.copy(), md5_attributes(input.message_attributes.copy()), out.md5_of_message_attributes.copy())
+    message_md5.check_attributes(inout bad, "system attributes", id, md5_system_attributes(input.message_system_attributes.copy()), out.md5_of_message_system_attributes.copy())
+    message_md5.result(bad)
+}
+
+fn check_send_message_batch(c: Client, input: SendMessageBatchRequest, out: SendMessageBatchResult) -> Result[(), client.Error] {
+    if !c.cfg.message_checksums { return Ok(()) }
+    let mut bad: List[String] = List.new()
+    for r in out.successful {
+        for e in input.entries {
+            if e.id != r.id { continue }
+            // the entry's id, not the message's: it says which of the batch
+            message_md5.check_body(inout bad, e.id.copy(), e.message_body.copy(), if r.md5_of_message_body.is_empty() { None } else { Some(r.md5_of_message_body.copy()) })
+            message_md5.check_attributes(inout bad, "attributes", e.id.copy(), md5_attributes(e.message_attributes.copy()), r.md5_of_message_attributes.copy())
+            message_md5.check_attributes(inout bad, "system attributes", e.id.copy(), md5_system_attributes(e.message_system_attributes.copy()), r.md5_of_message_system_attributes.copy())
+        }
+    }
+    message_md5.result(bad)
+}
+
+fn check_receive_message(c: Client, _input: ReceiveMessageRequest, out: ReceiveMessageResult) -> Result[(), client.Error] {
+    if !c.cfg.message_checksums { return Ok(()) }
+    let mut bad: List[String] = List.new()
+    for m in out.messages.copy().unwrap_or(List.new()) {
+        let id = m.message_id.copy().unwrap_or(String.from("?"))
+        match m.body {
+            Some(b) => message_md5.check_body(inout bad, id.copy(), b.copy(), m.md5_of_body.copy())
+            None => {}
+        }
+        message_md5.check_attributes(inout bad, "attributes", id, md5_attributes(m.message_attributes.copy()), m.md5_of_message_attributes.copy())
+    }
+    message_md5.result(bad)
+}
+"""
+
 /// The module for the target's service.
 pub fn generate(m: model.Model, tg: Target) -> Result[Module, String] {
     let modname = tg.name.copy()
@@ -145,7 +205,9 @@ pub fn generate(m: model.Model, tg: Target) -> Result[Module, String] {
         None => prefix.copy()
     }
     let is_s3 = sdk_id == s("S3")
-    let opts = gen.Options(proto.copy(), s("runtime.invoke(c.cfg, c.svc, req)"), true, is_s3, false)
+    let is_sqs = sdk_id == s("SQS")
+    let checked: List[String] = if is_sqs { List[s("SendMessage"), s("SendMessageBatch"), s("ReceiveMessage")] } else { List.new() }
+    let opts = gen.Options(proto.copy(), s("runtime.invoke(c.cfg, c.svc, req)"), true, is_s3, false, checked)
     let g = gen.new_gen(m, svc_id.copy(), opts)?
     let title = gen.trait_str(g, traits.copy(), "smithy.api#title").unwrap_or(sdk_id.copy())
     let n = gen.op_count(g)
@@ -173,6 +235,8 @@ pub fn generate(m: model.Model, tg: Target) -> Result[Module, String] {
     }
     if gen.cbor(g) { o.push_str("import smithy.cbor\n") }
     if gen.has_events(g) { o.push_str("import smithy.eventstream\n") }
+    if gen.live_events(g) { o.push_str("import aws.streaming\n") }
+    if is_sqs { o.push_str("import aws.message_md5\n") }
     o.push_str("\n")
     o.append("/// A {sdk_id} client: the shared configuration and the service's endpoint rules.\n")
     o.push_str(r"pub type Client = { cfg: runtime.Config, svc: runtime.Service }" "\n")
@@ -185,6 +249,10 @@ pub fn generate(m: model.Model, tg: Target) -> Result[Module, String] {
     o.push_str(r"}" "\n")
     o.push_str("\n")
     gen.body(g, inout o)
+    if is_sqs {
+        o.push_str(SQS_CHECKS)
+        o.push_str("\n\n")
+    }
     let mut rj: List[u8] = List.new()
     match model.trait_of(traits.copy(), "smithy.rules#endpointRuleSet") {
         Some(rules) => gen.py_dumps(inout rj, g.m.doc, rules)
@@ -217,7 +285,7 @@ pub fn plain_client(m: model.Model, service: Option[String], head: List[String])
     if !(proto == s("RestJson1") || proto == s("AwsJson1_0") || proto == s("AwsJson1_1") || proto == s("RpcV2Cbor")) {
         return Err(s("plain clients are generated for restJson1, awsJson1_0/1_1 and rpcv2Cbor only"))
     }
-    let g = gen.new_gen(m, svc_id, gen.Options(proto.copy(), s("send(c, req)"), false, false, false))?
+    let g = gen.new_gen(m, svc_id, gen.Options(proto.copy(), s("send(c, req)"), false, false, false, List.new()))?
     let mut o = String.from("")
     for l in head {
         o.append(l.copy())
