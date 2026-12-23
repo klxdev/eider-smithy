@@ -877,11 +877,24 @@ fn open_member(g: Gen, out: String) -> Option[model.Member] {
     None
 }
 
-/// Whether an operation of the module reads its response as it arrives.
+/// The `@streaming` blob an AWS client can also send as it is read (`<operation>_from`): an S3
+/// operation's, signed in chunks, or one whose payload need not be signed. (Elsewhere the
+/// signature needs the hash of the whole body first.)
+fn from_member(g: Gen, oid: String, inp: String) -> Option[model.Member] {
+    let p = g.opts.proto.copy()
+    if !g.opts.aws_traits || g.opts.server || inp.is_empty() || !(is(p.copy(), "RestJson1") || is(p, "RestXml")) { return None }
+    if !g.opts.bucket_in_host && !has(op_traits(g, oid), "aws.auth#unsignedPayload") { return None }
+    for mem in members(g, inp) {
+        if has(mem.traits.copy(), "smithy.api#httpPayload") && is(kind(g, mem.target.copy()), "blob") && has(shape_traits(g, mem.target.copy()), "smithy.api#streaming") { return Some(mem.copy()) }
+    }
+    None
+}
+
+/// Whether an operation of the module reads its response, or sends its request, a piece at a time.
 pub fn streams(g: Gen) -> bool {
     if live_events(g) { return true }
     for oid in g.ops {
-        if open_member(g, io_target(g, oid.copy(), "output")).is_some() { return true }
+        if open_member(g, io_target(g, oid.copy(), "output")).is_some() || from_member(g, oid.copy(), io_target(g, oid.copy(), "input")).is_some() { return true }
     }
     false
 }
@@ -2512,7 +2525,9 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
         let tr = op_traits(g, oid.copy())
         let doc = doc_line(trait_str(g, tr.copy(), "smithy.api#documentation"))
         let opens = open_member(g, out.copy())
-        if opens.is_none() { emit_doc(inout o, doc.copy()) }
+        let from = from_member(g, oid.copy(), inp.copy())
+        let split = opens.is_some() || from.is_some()
+        if !split { emit_doc(inout o, doc.copy()) }
         let mut params = s("c: Client")
         if !inp.is_empty() { params.append(", input: {type_name(g, inp.copy())}") }
         let live = if out.is_empty() { None } else { live_union(g, out.copy()) }
@@ -2522,8 +2537,9 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             None => {}
         }
         let ret = if live.is_some() { stream_type.copy() } else if out.is_empty() { s("()") } else { type_name(g, out.copy()) }
-        if opens.is_some() {
-            // the request is made in a function of its own: `{fname}` and `open_{fname}` both send it
+        let mut summed = false
+        if split {
+            // the request is made in a function of its own: `{fname}`, `open_{fname}` and `{fname}_from` send it
             let ip = if inp.is_empty() { s("") } else { "input: {type_name(g, inp.copy())}" }
             ws(inout o, "fn rq_{fname}({ip}) -> client.Request uses io {{")
         } else {
@@ -2585,8 +2601,9 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
                                 None => {}
                             }
                         }
-                        if need {
-                            w(inout o, r#"    if client.header_value(req, "x-amz-checksum-crc32").is_none() {"#)
+                        summed = need
+                        if need && from.is_none() {
+                            w(inout o, r#"    if !runtime.has_checksum(req) {"#)
                             w(inout o, "        req.header(\"x-amz-checksum-crc32\", codec.crc32_b64(req.body).bytes())")
                             w(inout o, r#"    }"#)
                         }
@@ -2701,15 +2718,43 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             blank(inout o)
             continue
         }
-        if opens.is_some() {
+        if split {
             w(inout o, "    req")
             w(inout o, r#"}"#)
             blank(inout o)
             let arg = if inp.is_empty() { "" } else { "input" }
-            emit_open(g, inout o, opens.unwrap(), params.copy(), "    let req = rq_{fname}({arg})", fname.copy(), stream_type.copy(), out.copy(), inout hl)
+            match opens {
+                Some(mem) => emit_open(g, inout o, mem, params.copy(), "    let req = rq_{fname}({arg})", fname.copy(), stream_type.copy(), out.copy(), inout hl)
+                None => {}
+            }
+            match from {
+                Some(mem) => {
+                    let sum = if summed { "true" } else { "false" }
+                    ws(inout o, "/// `{fname}` with `body` in place of the input's `{snake(mem.name.copy())}`, read while it is sent (`aws.streaming`'s")
+                    w(inout o, "/// `from_file`, `from_bytes`, `once`). The client's timeout is then for each piece, not the whole.")
+                    ws(inout o, "pub fn {fname}_from({params}, body: streaming.Source) -> Result[{ret}, client.Error] uses net, io, clock, threads, fs {{")
+                    ws(inout o, "    let req = rq_{fname}({arg})")
+                    ws(inout o, "    let resp = runtime.invoke_from(c.cfg, c.svc, req, body, {sum})?")
+                    if out.is_empty() {
+                        w(inout o, "    let _unused = resp.status")
+                        w(inout o, "    Ok(())")
+                    } else {
+                        emit_rest_output(g, inout o, out.copy(), inout hl)
+                    }
+                    w(inout o, r#"}"#)
+                    blank(inout o)
+                }
+                None => {}
+            }
             emit_doc(inout o, doc)
             ws(inout o, "pub fn {fname}({params}) -> Result[{ret}, client.Error] uses net, io, clock, threads, fs {{")
-            ws(inout o, "    let req = rq_{fname}({arg})")
+            let mt = if summed && from.is_some() { "mut " } else { "" }
+            ws(inout o, "    let {mt}req = rq_{fname}({arg})")
+            if summed && from.is_some() {
+                w(inout o, r#"    if !runtime.has_checksum(req) {"#)
+                w(inout o, "        req.header(\"x-amz-checksum-crc32\", codec.crc32_b64(req.body).bytes())")
+                w(inout o, r#"    }"#)
+            }
         }
         ws(inout o, "    let resp = {g.opts.invoke}?")
         if out.is_empty() {
