@@ -317,6 +317,13 @@ impl Writer {
 
     fn tag(inout self, t: u64) { head(inout self, 6, t) }
 
+    // json.Writer's names, so generated serializers are the same for both
+    fn begin_object(inout self) { self.begin_map_open() }
+    fn end_object(inout self) { self.end() }
+    fn key(inout self, k: List[u8]) { self.text(k) }
+    fn string(inout self, s: List[u8]) { self.text(s) }
+    fn null_value(inout self) { self.nil() }
+
     /// An array of `n` items (write them next).
     fn begin_array(inout self, n: usize) { head(inout self, 4, n as u64) }
 

@@ -161,7 +161,11 @@ fn request_case(g: gen.Gen, inout c: suite.Cases, i: usize, op: usize, oid: Stri
         let vl = suite.lit(v)
         o.append("    r.headers.push(http.Header(sys.lit({kl}), sys.lit({vl})))\n")
     }
-    o.append("    r.body = sys.lit({body})\n")
+    if gen.cbor(g) {
+        o.append("    r.body = codec.parse_blob(sys.lit({body}))\n")
+    } else {
+        o.append("    r.body = sys.lit({body})\n")
+    }
     o.push_str("    let (op, labels) = find(r.copy())\n")
     o.append("    if op != {op} {{\n        t_say({id}, String.from(\"routed elsewhere\"))\n        return\n    }}\n")
     let inp = gen.io_target(g, oid.copy(), "input")
@@ -234,6 +238,10 @@ fn response_case(g: gen.Gen, inout c: suite.Cases, i: usize, oid: String, case: 
     }
     let mt = suite.text_of(d, case, "bodyMediaType")
     let as_json = if mt == s("application/json") { "true" } else { "false" }
+    if gen.cbor(g) {
+        // compared as the JSON the bytes mean
+        return Ok("fn case_{i}() uses io {{\n    let mut resp = {call}\n    let mut want: Option[List[u8]] = {body}\n    match want.copy() {{\n        Some(b64) => {{\n            let w = codec.parse_blob(b64)\n            if w.len() > 0 && resp.body.len() > 0 {{\n                want = Some(codec.cbor_to_json(w).unwrap_or(List.new()))\n                resp.body = codec.cbor_to_json(resp.body.copy()).unwrap_or(List.new())\n            }} else {{\n                want = Some(w)\n            }}\n        }}\n        None => {{}}\n    }}\n    t_say({id}, t_response(resp, {code}, {hl}, {forbid}, want, true))\n}}")
+    }
     Ok("fn case_{i}() uses io {{\n    let resp = {call}\n    t_say({id}, t_response(resp, {code}, {hl}, {forbid}, {body}, {as_json}))\n}}")
 }
 

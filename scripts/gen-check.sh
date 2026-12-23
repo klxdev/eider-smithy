@@ -1,6 +1,6 @@
 #!/bin/sh
 # smithy-gen against eider-aws: generates the 11 service modules eider-aws ships, and its
-# protocol test clients (tests/protocol/{json10,json11,query,restjson,restxml}.ei) and test
+# protocol test clients (tests/protocol/{json10,json11,query,restjson,restxml,ec2,rpcv2}.ei) and test
 # programs (tests/protocol_<module>_test.ei and .out), and compares each, byte for byte,
 # with eider-aws's committed file:
 # `git show $EIDER_AWS_REF:<file>` (EIDER_AWS_REF defaults to HEAD; set it empty to compare
@@ -103,7 +103,7 @@ for f in "$out"/*.ei; do
   m=$(basename "$f" .ei)
   check "$f" "$m.ei" "$m"
 done
-for m in json10 json11 query restjson restxml; do
+for m in json10 json11 query restjson restxml ec2 rpcv2; do
   check "$out/protocol/$m.ei" "tests/protocol/$m.ei" "tests/protocol/$m (.smithy)"
   check "$out/protocol-ast/$m.ei" "tests/protocol/$m.ei" "tests/protocol/$m (JSON AST)"
   for f in "protocol_${m}_test.ei" "protocol_${m}_test.out"; do

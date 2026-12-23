@@ -1,0 +1,45 @@
+import core.sys
+import std.bytes
+import std.encoding
+import smithy.codec
+import smithy.eventstream
+
+fn show(b: List[u8]) uses io {
+    match eventstream.decode(b) {
+        Ok(ms) => {
+            print("messages: {ms.len()}")
+            for m in ms {
+                let kind = eventstream.header_text(m, ":message-type")
+                let ev = eventstream.header_text(m, ":event-type")
+                let body = String.from_bytes(m.payload.copy()).unwrap_or(String.from(""))
+                print("  {kind} {ev} {body}")
+                for h in m.headers { if h.kind == 4 { print("  int header {h.num}") } }
+            }
+        }
+        Err(e) => print("error: {e}")
+    }
+}
+
+fn main() uses io {
+    // computed with Python's struct and zlib.crc32
+    let hex = "0000004800000033b271adf70d3a6d6573736167652d747970650700056576656e740b3a6576656e742d747970650700075265636f726473016e04fffffffe68656c6c6f6c68b95c"
+    let good = encoding.unhex(sys.lit(hex)).unwrap()
+    show(good.copy())
+    let ms = eventstream.decode(good.copy()).unwrap()
+    let again = eventstream.encode(ms[0].copy())
+    print("encodes back: {bytes.eq(again, good.copy())}")
+    let mut two = good.copy()
+    bytes.append(inout two, good.copy())
+    show(two)
+    show(bytes.slice(good, 0, good.len() - 1))
+    let mut flipped = good.copy()
+    flipped[60] = flipped[60] ^ 1
+    show(flipped)
+    let mut pre = good.copy()
+    pre[1] = 1
+    show(pre)
+    // CBOR and JSON bodies
+    let json = sys.lit("{{\"a\":1,\"b\":[-2,true,null,\"x\",1.5],\"c\":{{}}}}")
+    let back = codec.cbor_to_json(codec.json_to_cbor(json)).unwrap()
+    print(String.from_bytes(back).unwrap())
+}

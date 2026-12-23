@@ -9,6 +9,7 @@ import std.sort
 import std.strings
 import std.time
 import json
+import smithy.cbor
 import smithy.xml
 
 fn txt(b: List[u8]) -> String {
@@ -506,8 +507,8 @@ pub fn lower(b: List[u8]) -> List[u8] {
     out
 }
 
-/// CRC-32 (IEEE), as S3's `x-amz-checksum-crc32` wants it: base64 of the big-endian value.
-pub fn crc32_b64(data: List[u8]) -> String {
+/// CRC-32 (IEEE).
+pub fn crc32(data: List[u8]) -> u32 {
     let mut c: u32 = 0xFFFFFFFF
     for b in data {
         c = c ^ (b as u32)
@@ -515,7 +516,12 @@ pub fn crc32_b64(data: List[u8]) -> String {
             if (c & 1) != 0 { c = 0xEDB88320 ^ (c >> 1) } else { c = c >> 1 }
         }
     }
-    c = c ^ 0xFFFFFFFF
+    c ^ 0xFFFFFFFF
+}
+
+/// CRC-32 (IEEE), as S3's `x-amz-checksum-crc32` wants it: base64 of the big-endian value.
+pub fn crc32_b64(data: List[u8]) -> String {
+    let c = crc32(data)
     let mut out: List[u8] = List.new()
     out.push(((c >> 24) & 255) as u8)
     out.push(((c >> 16) & 255) as u8)
@@ -597,4 +603,105 @@ pub fn md5_b64(data: List[u8]) -> String { encoding.base64(md5(data)) }
 /// map keeps none of its own.
 pub fn by_key[V](es: List[(String, V)]) -> List[(String, V)] {
     sort.sort_by(es, |a: (String, V), b: (String, V)| -> Ordering { a.0.compare(b.0) })
+}
+
+// ------------------------------------------------------------------ CBOR (rpcv2Cbor)
+
+/// A CBOR item as JSON text, for the JSON deserializers: byte strings in base64, a tagged
+/// item as its content, NaN and the infinities as strings, `undefined` as null. An empty
+/// body is `{}`. Map keys must be text.
+pub fn cbor_to_json(b: List[u8]) -> Result[List[u8], String] {
+    if b.len() == 0 { return Ok(sys.lit("{{}}")) }
+    let d = cbor.parse(b)?
+    let mut w = json.writer()
+    cbor_item(d, d.root, inout w)?
+    Ok(w.out)
+}
+
+fn cbor_item(d: cbor.Doc, n: u32, inout w: json.Writer) -> Result[bool, String] {
+    let id = cbor.untag(d, n)
+    let k = cbor.kind(d, id)
+    if k == cbor.UINT {
+        put_raw(inout w, "{d.nodes[id as usize].n}".bytes())
+    } else if k == cbor.NEGINT {
+        let m = d.nodes[id as usize].n
+        if m == 18446744073709551615 {
+            put_raw(inout w, sys.lit("-18446744073709551616"))
+        } else {
+            put_raw(inout w, "-{m + 1}".bytes())
+        }
+    } else if k == cbor.FLOAT {
+        put_f64(inout w, d.nodes[id as usize].f)
+    } else if k == cbor.TEXT {
+        w.string(cbor.data(d, id))
+    } else if k == cbor.BYTES {
+        w.string(blob_text(cbor.data(d, id)).bytes())
+    } else if k == cbor.TRUE || k == cbor.FALSE {
+        w.bool(k == cbor.TRUE)
+    } else if k == cbor.ARRAY {
+        w.begin_array()
+        for i in 0..cbor.len(d, id) { cbor_item(d, cbor.at(d, id, i), inout w)? }
+        w.end_array()
+    } else if k == cbor.MAP {
+        w.begin_object()
+        for i in 0..cbor.len(d, id) {
+            let key = cbor.key_at(d, id, i)
+            if cbor.kind(d, key) != cbor.TEXT { return Err(String.from("cbor: a map key that isn't text")) }
+            w.key(cbor.data(d, key))
+            cbor_item(d, cbor.val_at(d, id, i), inout w)?
+        }
+        w.end_object()
+    } else {
+        w.null_value()
+    }
+    Ok(true)
+}
+
+/// JSON text as CBOR (the runtime's own error bodies); invalid JSON gives an empty map.
+pub fn json_to_cbor(b: List[u8]) -> List[u8] {
+    let mut w = cbor.writer()
+    match json.parse(b) {
+        Ok(d) => json_item(d, d.root, inout w)
+        Err(_) => {
+            w.begin_object()
+            w.end_object()
+        }
+    }
+    w.out
+}
+
+fn json_item(d: json.Doc, n: u32, inout w: cbor.Writer) {
+    let k = json.kind(d, n)
+    if k == json.OBJECT {
+        w.begin_object()
+        for i in 0..json.len(d, n) {
+            w.key(json.as_str(d, json.key_at(d, n, i).unwrap()).unwrap_or(List.new()))
+            json_item(d, json.val_at(d, n, i).unwrap(), inout w)
+        }
+        w.end_object()
+    } else if k == json.ARRAY {
+        w.begin_array_open()
+        for i in 0..json.len(d, n) { json_item(d, json.at(d, n, i).unwrap(), inout w) }
+        w.end()
+    } else if k == json.STRING {
+        w.text(json.as_str(d, n).unwrap_or(List.new()))
+    } else if k == json.BOOL {
+        w.bool(json.as_bool(d, n).unwrap_or(false))
+    } else if json.is_null(d, n) {
+        w.nil()
+    } else {
+        let t = json.num_text(d, n).unwrap_or(List.new())
+        match strings.parse_i64(txt(t.copy())) {
+            Ok(x) => w.int(x)
+            Err(_) => w.float(parse_f64(t))
+        }
+    }
+}
+
+/// A float in a CBOR body.
+pub fn cbor_f64(inout w: cbor.Writer, v: f64) { w.float(v) }
+
+/// A timestamp in a CBOR body: tag 1 and epoch seconds.
+pub fn cbor_ts(inout w: cbor.Writer, t: time.Timestamp) {
+    cbor.timestamp_secs(inout w, parse_f64(epoch_text(t).bytes()))
 }

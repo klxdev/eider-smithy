@@ -20,7 +20,7 @@ eider_pkg -C "$here/tools/smithy-gen" fetch > "$here/target/fetch.log" 2>&1 || {
 ei build "$here/tools/smithy-gen/main.ei" -o "$here/target/bin/smithy-gen" > "$here/target/smithy-gen.log" 2>&1 || { cat "$here/target/smithy-gen.log"; exit 1; }
 "$here/target/bin/smithy-gen" server-tests "$smithy" "$out"
 fail=0
-for n in json10 json11 restjson validation; do
+for n in json10 json11 restjson validation rpcv2; do
   # built beside the example, whose manifest grants what a server needs
   cp "$out/server_$n.ei" "$here/examples/notes/target_server_$n.ei"
   (cd "$here" && ei run "examples/notes/target_server_$n.ei" > "$out/$n.out" 2>&1 < /dev/null) || true

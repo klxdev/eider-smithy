@@ -6,8 +6,8 @@ complete one: a model, the two generated modules, a handler and an end-to-end te
     smithy-gen server -o server.ei model/notes.smithy
     smithy-gen client -o client.ei model/notes.smithy
 
-The protocols are `restJson1`, `awsJson1_0` and `awsJson1_1` (the service's
-`aws.protocols#...` trait). `--service <shape id>` picks one of several services. Commit the
+The protocols are `restJson1`, `awsJson1_0`, `awsJson1_1` and `rpcv2Cbor` (the
+service's `aws.protocols#...` or `smithy.protocols#rpcv2Cbor` trait). `--service <shape id>` picks one of several services. Commit the
 output and don't edit it. A package using it depends on `smithy` (granted `clock`, `io`),
 `json` and `http`.
 
@@ -77,7 +77,7 @@ An operation with `@requestCompression` has its request's `Content-Encoding` und
 ## Not generated yet
 
 Authentication, event streams, streaming bodies, `@endpoint` host prefixes on the server,
-rpcv2Cbor and the XML protocols. A `@pattern` that `std.regex` can't compile is not enforced.
+CBOR document values and the XML protocols. A `@pattern` that `std.regex` can't compile is not enforced.
 
 ## Smithy's protocol tests
 
@@ -91,6 +91,7 @@ rpcv2Cbor and the XML protocols. A `@pattern` that `std.regex` can't compile is 
 | awsJson1_1 | 96 | 4 | 2 |
 | restJson1 | 744 | 4 | 6 |
 | restJson1 validation | 126 | 0 | 0 |
+| rpcv2Cbor | 62 | 0 | 2 |
 
 The failures come from how the cases are written, not from a known difference in what the
 server does:

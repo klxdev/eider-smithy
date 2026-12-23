@@ -15,11 +15,14 @@ The plan and its issues are in [#7](https://github.com/klxdev/eider-smithy/issue
 | `smithy.rules` | the endpoint rules engine, with the standard library and the AWS rules functions |
 | `smithy.xml` | an XML reader and writer (DOCTYPEs refused) |
 | `smithy.cbor` | CBOR (RFC 8949) reader and writer, for rpcv2Cbor |
+| `smithy.eventstream` | AWS event stream framing (`application/vnd.amazon.eventstream`), with its checksums |
+| `smithy.server` | the runtime generated servers use |
+| `smithy.compress` | `@requestCompression` for generated clients of non-AWS services |
 | `smithy.codec` | the encodings the protocols share: timestamps, numbers, blobs, JSON members, query forms, REST labels and headers |
 
 ## Clients and servers
 
-`smithy-gen client` and `smithy-gen server` generate both sides of a restJson1 or awsJson
+`smithy-gen client` and `smithy-gen server` generate both sides of a restJson1, awsJson or rpcv2Cbor
 service from its model: see [docs/servers.md](docs/servers.md) and `examples/notes`. A generated
 server authenticates nobody unless you add a check.
 
@@ -29,7 +32,7 @@ server authenticates nobody unless you add a check.
 `smithy_gen`; `sh scripts/build.sh` builds it as `target/bin/smithy-gen`). It reads models with
 `smithy.model` (JSON AST, or `.smithy` files through `smithy.idl`) and writes one Eider client
 module per service: a type per structure and union with its constructor, the protocol's
-serializers and deserializers (awsJson1_0, awsJson1_1, awsQuery, restJson1, restXml), a function
+serializers and deserializers (awsJson1_0, awsJson1_1, awsQuery, ec2Query (clients), restJson1, restXml (clients), rpcv2Cbor), a function
 per operation, `<op>_pages` for paginated operations and `wait_<name>` for waiters.
 
 ```sh

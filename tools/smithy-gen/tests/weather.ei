@@ -409,7 +409,7 @@ pub fn get_city(c: Client, input: GetCityInput) -> Result[GetCityOutput, client.
             prefixed_meta.insert(String.from_bytes(bytes.slice(ln, 7, ln.len())).unwrap_or(String.from("")), String.from_bytes(h.value.copy()).unwrap_or(String.from("")))
         }
     }
-    if prefixed_meta.len() > 0 { out.meta = Some(prefixed_meta) }
+    out.meta = Some(prefixed_meta)
     out.status = Some(resp.status)
     Ok(out)
 }

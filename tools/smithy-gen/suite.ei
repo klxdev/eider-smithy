@@ -502,7 +502,8 @@ fn request_lines(g: gen.Gen, inout c: Cases, i: usize, oid: String, case: u32) -
             let mut fun = s("body")
             if is(mt.copy(), "application/json") { fun = s("body_json") }
             if is(mt.copy(), "application/xml") { fun = s("body_xml") }
-            if is(mt, "application/x-www-form-urlencoded") { fun = s("body_form") }
+            if is(mt.copy(), "application/x-www-form-urlencoded") { fun = s("body_form") }
+            if is(mt, "application/cbor") { fun = s("body_cbor") }
             let text = lit(gen.str_node(d, body).unwrap_or(String.from("")))
             lines.push(cat(List[s("    check."), fun, s("(inout f, o, sys.lit("), text, s("))")]))
         }
@@ -554,7 +555,9 @@ fn response_lines(g: gen.Gen, inout c: Cases, i: usize, oid: String, case: u32, 
     }
     let mut lines: List[String] = List.new()
     lines.push("fn respond_{i}(o: transport.Outgoing) -> Result[runtime.Response, runtime.Error] {{")
-    lines.push(cat(List[s("    check.response("), code, s(", "), hl, s(", sys.lit("), lit(text_of(d, case, "body")), s("))")]))
+    let mut body = cat(List[s("sys.lit("), lit(text_of(d, case, "body")), s(")")])
+    if is(text_of(d, case, "bodyMediaType"), "application/cbor") { body = cat(List[s("codec.parse_blob("), body, s(")")]) }
+    lines.push(cat(List[s("    check.response("), code, s(", "), hl, s(", "), body, s(")")]))
     lines.push(s("}}"))
     lines.push(s(""))
     let inp = gen.io_target(g, oid.copy(), "input")

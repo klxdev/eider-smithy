@@ -110,6 +110,9 @@ pub fn header_value(r: Request, name: str) -> Option[List[u8]] {
     None
 }
 
+/// Whether a header's name is `name` (any case).
+pub fn same_name(a: List[u8], name: str) -> bool { http.eq_ci_s(a, name) }
+
 /// A random UUID (version 4), for idempotency tokens.
 pub fn token() -> String uses io {
     let mut b = match random.bytes(16) {
@@ -180,6 +183,15 @@ fn json_str(d: json.Doc, id: u32, k: str) -> Option[List[u8]] {
     match json.field(d, id, k) {
         Some(n) => json.as_str(d, n)
         None => None
+    }
+}
+
+/// The error an event stream's `exception` message carries: `code` is its
+/// `:exception-type`, the message is read from the payload as the protocol writes errors.
+pub fn stream_error(p: Protocol, code: String, payload: List[u8]) -> Error {
+    match error_of(p, 200, List.new(), payload.copy()) {
+        ServiceError(_, msg, status, rid, body) => ServiceError(code, msg, status, rid, body)
+        e => e
     }
 }
 

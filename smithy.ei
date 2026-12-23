@@ -4,6 +4,8 @@
 //! - `smithy.model`: models from the JSON AST or the IDL: assembled, applied, flattened
 //! - `smithy.prelude`: Smithy's prelude
 //! - `smithy.client`: the types generated clients are written against, and error parsing
+//! - `smithy.eventstream`: AWS event stream framing
+//! - `smithy.compress`: request compression for generated clients
 //! - `smithy.rules`: the endpoint rules engine
 //! - `smithy.xml`, `smithy.cbor`, `smithy.codec`: the wire formats the protocols share
 

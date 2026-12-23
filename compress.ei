@@ -1,0 +1,29 @@
+//! smithy.compress: `@requestCompression` for generated clients that aren't eider-aws's.
+
+import core.sys
+import compression.gzip
+import smithy.client
+
+/// The smallest body that is compressed (the AWS SDKs' default).
+pub const MIN_SIZE: usize = 10240
+
+/// `req` with a gzip body and `Content-Encoding`, when its operation asks for compression
+/// and the body is at least `MIN_SIZE`.
+pub fn gzipped(req0: client.Request) -> client.Request {
+    let mut req = req0.copy()
+    if !req.compress || req.body.len() < MIN_SIZE { return req }
+    req.body = gzip.compress(req.body.copy(), 6)
+    match client.header_value(req, "Content-Encoding") {
+        Some(v) => {
+            let mut all = v.copy()
+            for b in sys.lit(", gzip") { all.push(b) }
+            for i in 0..req.headers.len() {
+                if req.headers[i].name.len() == 16 && client.same_name(req.headers[i].name.copy(), "content-encoding") {
+                    req.headers[i].value = all.copy()
+                }
+            }
+        }
+        None => req.header("Content-Encoding", sys.lit("gzip"))
+    }
+    req
+}

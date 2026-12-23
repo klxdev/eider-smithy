@@ -1,0 +1,13 @@
+messages: 1
+  event Records hello
+  int header -2
+encodes back: true
+messages: 2
+  event Records hello
+  int header -2
+  event Records hello
+  int header -2
+error: event stream: a message's lengths are wrong
+error: event stream: a message's checksum does not match
+error: event stream: the prelude's checksum does not match
+{"a":1,"b":[-2,true,null,"x",1.5],"c":{}}

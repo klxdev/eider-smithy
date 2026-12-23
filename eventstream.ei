@@ -1,0 +1,139 @@
+//! smithy.eventstream: `application/vnd.amazon.eventstream`, the framing of AWS's event
+//! streams. A message is a prelude (total length, headers length, their CRC-32), headers, a
+//! payload and a CRC-32 of all before it, integers big-endian.
+
+import core.sys
+import std.bytes
+import smithy.codec
+
+/// A header's value. `kind` is the wire type: 0 true, 1 false, 2 byte, 3 short, 4 int,
+/// 5 long, 6 bytes, 7 string, 8 timestamp (milliseconds), 9 UUID. `num` holds 2 to 5 and 8,
+/// `data` holds 6, 7 and 9.
+pub type Header = { name: List[u8], kind: u8, num: i64, data: List[u8] }
+
+pub type Message = { headers: List[Header], payload: List[u8] }
+
+/// A string header.
+pub fn string_header(name: str, value: List[u8]) -> Header { Header(sys.lit(name), 7, 0, value) }
+
+/// The bytes of the header `name`, when it is a string or bytes header.
+pub fn header(m: Message, name: str) -> Option[List[u8]] {
+    for h in m.headers {
+        if bytes.eq(h.name.copy(), sys.lit(name)) { return Some(h.data.copy()) }
+    }
+    None
+}
+
+/// The header `name` as text, "" when absent.
+pub fn header_text(m: Message, name: str) -> String {
+    String.from_bytes(header(m, name).unwrap_or(List.new())).unwrap_or(String.from(""))
+}
+
+fn be(b: List[u8], at: usize, n: usize) -> u64 {
+    let mut v: u64 = 0
+    for i in at..at + n { v = (v << 8) | (b[i] as u64) }
+    v
+}
+
+fn push_be(inout b: List[u8], v: u64, n: usize) {
+    let mut i = n
+    while i > 0 {
+        i -= 1
+        b.push(((v >> (i as u64 * 8)) & 0xFF) as u8)
+    }
+}
+
+fn err(why: str) -> String {
+    let mut e = String.from("event stream: ")
+    e.push_str(why)
+    e
+}
+
+/// Every message of `src`, which must hold whole messages only.
+pub fn decode(src: List[u8]) -> Result[List[Message], String] {
+    let mut out: List[Message] = List.new()
+    let mut at: usize = 0
+    while at < src.len() {
+        if src.len() - at < 16 { return Err(err("a message is cut short")) }
+        let total = be(src, at, 4) as usize
+        let hlen = be(src, at + 4, 4) as usize
+        if codec.crc32(bytes.slice(src, at, at + 8)) != be(src, at + 8, 4) as u32 { return Err(err("the prelude's checksum does not match")) }
+        if total < 16 || total > src.len() - at || hlen > total - 16 { return Err(err("a message's lengths are wrong")) }
+        let end = at + total - 4
+        if codec.crc32(bytes.slice(src, at, end)) != be(src, end, 4) as u32 { return Err(err("a message's checksum does not match")) }
+        let headers = headers_of(bytes.slice(src, at + 12, at + 12 + hlen))?
+        out.push(Message(headers, bytes.slice(src, at + 12 + hlen, end)))
+        at += total
+    }
+    Ok(out)
+}
+
+fn headers_of(b: List[u8]) -> Result[List[Header], String] {
+    let mut out: List[Header] = List.new()
+    let mut i: usize = 0
+    while i < b.len() {
+        let n = b[i] as usize
+        if b.len() - i < n + 2 { return Err(err("a header is cut short")) }
+        let name = bytes.slice(b, i + 1, i + 1 + n)
+        let kind = b[i + 1 + n]
+        i += n + 2
+        let mut num: i64 = 0
+        let mut data: List[u8] = List.new()
+        if kind <= 1 {
+            num = if kind == 0 { 1 } else { 0 }
+        } else if kind <= 5 || kind == 8 {
+            let w: usize = if kind == 2 { 1 } else if kind == 3 { 2 } else if kind == 4 { 4 } else { 8 }
+            if b.len() - i < w { return Err(err("a header is cut short")) }
+            let v = be(b, i, w)
+            // sign-extend the narrow ones
+            // two's complement
+            num = if v <= 9223372036854775807 { v as i64 } else { -1 - ((18446744073709551615 - v) as i64) }
+            if kind == 2 && v >= 128 { num -= 256 }
+            if kind == 3 && v >= 32768 { num -= 65536 }
+            if kind == 4 && v >= 2147483648 { num -= 4294967296 }
+            i += w
+        } else if kind == 6 || kind == 7 || kind == 9 {
+            let mut len: usize = 16
+            if kind != 9 {
+                if b.len() - i < 2 { return Err(err("a header is cut short")) }
+                len = be(b, i, 2) as usize
+                i += 2
+            }
+            if b.len() - i < len { return Err(err("a header is cut short")) }
+            data = bytes.slice(b, i, i + len)
+            i += len
+        } else {
+            return Err(err("a header of an unknown type"))
+        }
+        out.push(Header(name, kind, num, data))
+    }
+    Ok(out)
+}
+
+/// The message as bytes. Header names are at most 255 bytes, string values at most 65535.
+pub fn encode(m: Message) -> List[u8] {
+    let mut h: List[u8] = List.new()
+    for x in m.headers {
+        h.push(x.name.len() as u8)
+        bytes.append(inout h, x.name.copy())
+        h.push(x.kind)
+        if x.kind >= 2 && x.kind <= 5 || x.kind == 8 {
+            let w: usize = if x.kind == 2 { 1 } else if x.kind == 3 { 2 } else if x.kind == 4 { 4 } else { 8 }
+            let v: u64 = if x.num >= 0 { x.num as u64 } else { 18446744073709551615 - ((-1 - x.num) as u64) }
+            push_be(inout h, v, w)
+        } else if x.kind == 6 || x.kind == 7 {
+            push_be(inout h, x.data.len() as u64, 2)
+            bytes.append(inout h, x.data.copy())
+        } else if x.kind == 9 {
+            bytes.append(inout h, x.data.copy())
+        }
+    }
+    let mut out: List[u8] = List.new()
+    push_be(inout out, (16 + h.len() + m.payload.len()) as u64, 4)
+    push_be(inout out, h.len() as u64, 4)
+    push_be(inout out, codec.crc32(out.copy()) as u64, 4)
+    bytes.append(inout out, h)
+    bytes.append(inout out, m.payload.copy())
+    push_be(inout out, codec.crc32(out.copy()) as u64, 4)
+    out
+}

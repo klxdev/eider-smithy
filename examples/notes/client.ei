@@ -23,6 +23,14 @@ pub fn new(endpoint: String) -> Result[Client, String] uses fs {
 fn transport(c: Client, p: client.Protocol, req: client.Request) -> Result[client.Response, client.Error] uses net, io, clock, threads {
     let mut url = c.endpoint.bytes()
     if url.len() > 0 && url[url.len() - 1] == 47 { url = bytes.slice(url, 0, url.len() - 1) }
+    // @endpoint's hostPrefix goes before the host
+    if !req.host_prefix.is_empty() {
+        let at = match bytes.find(url.copy(), sys.lit("://"), 0) { Some(i) => i + 3, None => 0 }
+        let mut u = bytes.slice(url, 0, at)
+        bytes.append(inout u, req.host_prefix.bytes())
+        bytes.append(inout u, bytes.slice(url, at, url.len()))
+        url = u
+    }
     bytes.append(inout url, req.path.bytes())
     let mut sep: u8 = 63
     for (k, v) in req.query {

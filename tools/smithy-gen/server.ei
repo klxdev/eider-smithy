@@ -453,6 +453,7 @@ fn body_members(g: gen.Gen, sid: String, output: bool) -> List[model.Member] {
 
 /// The media type of the body an input or output has: empty for none.
 fn media(g: gen.Gen, sid: String, output: bool) -> String {
+    if gen.cbor(g) { return s("application/cbor") }
     if !rest(g) {
         return if is(g.opts.proto.copy(), "AwsJson1_0") { s("application/x-amz-json-1.0") } else { s("application/x-amz-json-1.1") }
     }
@@ -537,7 +538,11 @@ fn emit_input(g: gen.Gen, inout o: String, oid: String, fname: String, inp: Stri
     let pay = payload_member(g, inp.copy())
     let body = body_members(g, inp.copy(), false)
     if pay.is_none() && body.len() > 0 {
-        w(inout o, "    let d = server.body_doc(inout cx, r.body.copy())")
+        if gen.cbor(g) {
+            w(inout o, "    let d = server.cbor_doc(inout cx, r.body.copy())")
+        } else {
+            w(inout o, "    let d = server.body_doc(inout cx, r.body.copy())")
+        }
         for mem in body { from_object(g, inout o, inp.copy(), mem.copy(), "d.root", "input") }
     }
     let mut queried = false
@@ -782,7 +787,7 @@ fn emit_output(g: gen.Gen, inout o: String, fname: String, out: String, code: St
         if out.is_empty() {
             ws(inout o, "    server.put_json(inout resp, {p}, List.new())")
         } else {
-            w(inout o, "    let mut w = json.writer()")
+            ws(inout o, "    let mut w = {gen.new_writer(g)}")
             ws(inout o, "    js_{gen.type_name(g, out.copy())}(inout w, out)")
             ws(inout o, "    server.put_json(inout resp, {p}, w.out)")
         }
@@ -848,7 +853,7 @@ fn emit_error(g: gen.Gen, inout o: String, sid: String) {
     let id = q(sid.copy())
     ws(inout o, "/// The response that answers with a {ty}, for a refusal made before the service is called.")
     ws(inout o, "pub fn err_{ty}(e: {ty}) -> http.Response {{")
-    w(inout o, "    let mut w = json.writer()")
+    ws(inout o, "    let mut w = {gen.new_writer(g)}")
     ws(inout o, "    js_{ty}(inout w, e)")
     ws(inout o, "    let mut resp = server.error({p}, {code}, {name}, {id}, w.out)")
     emit_headers(g, inout o, sid, "e")
@@ -886,8 +891,9 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
     if has(st.copy(), "aws.protocols#awsJson1_0") { pr = s("AwsJson1_0") }
     if has(st.copy(), "aws.protocols#awsJson1_1") { pr = s("AwsJson1_1") }
     if has(st.copy(), "aws.protocols#restJson1") { pr = s("RestJson1") }
+    if pr.is_empty() && has(st.copy(), "smithy.protocols#rpcv2Cbor") { pr = s("RpcV2Cbor") }
     if pr.is_empty() {
-        let mut e = s("server code is generated for restJson1 and awsJson1_0/1_1 only: ")
+        let mut e = s("server code is generated for restJson1, awsJson1_0/1_1 and rpcv2Cbor only: ")
         e.append(svc_id)
         return Err(e)
     }
@@ -907,6 +913,7 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
                  "import smithy.client", "import smithy.codec", "import smithy.server"] {
         w(inout o, line)
     }
+    if gen.cbor(g) { w(inout o, "import smithy.cbor") }
     w(inout o, "")
     gen.emit_types(g, inout o)
     gen.emit_ctors(g, inout o)
@@ -1025,6 +1032,14 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
             w(inout o, r#"        }"#)
             w(inout o, r#"        None => {}"#)
             w(inout o, r#"    }"#)
+            i += 1
+        }
+    } else if gen.cbor(g) {
+        let sn = q(gen.local(svc_id.copy()))
+        let mut i = 0
+        for oid in g.ops {
+            let n = q(gen.local(oid.copy()))
+            ws(inout o, "    if server.rpc_route(r.copy(), {sn}, {n}) {{ op = {i} }}")
             i += 1
         }
     } else {
