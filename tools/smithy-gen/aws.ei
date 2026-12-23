@@ -43,25 +43,6 @@ pub fn protocol_services() -> List[(String, String)] {
 /// Why the protocol test case `id` is left out of eider-aws's test programs, if it is (each
 /// prints `skip <id>: <reason>`).
 pub fn skip_reason(id: String) -> Option[String] {
-    for x in ["AwsJson10ClientPopulatesDefaultValuesInInput",
-              "AwsJson10ClientPopulatesDefaultsValuesWhenMissingInResponse",
-              "AwsJson10ClientPopulatesNestedDefaultValuesWhenMissing",
-              "AwsJson10ClientPopulatesNestedDefaultsWhenMissingInResponseBody",
-              "AwsJson10ClientErrorCorrectsWithDefaultValuesWhenServerFailsToSerializeRequiredValues",
-              "RestJsonClientPopulatesDefaultValuesInInput",
-              "RestJsonClientPopulatesDefaultsValuesWhenMissingInResponse",
-              "RestJsonClientPopulatesNestedDefaultValuesWhenMissing",
-              "RestJsonClientPopulatesNestedDefaultsWhenMissingInResponseBody"] {
-        if id == String.from(x) { return Some(String.from("@default values are not filled in (members with a default are Option; eider-smithy#5)")) }
-    }
-    for x in ["serializes_empty_list_shapes",
-              "serializes_empty_map_shapes",
-              "EmptyQueryLists",
-              "RestJsonListsEmpty",
-              "XmlEmptyLists",
-              "XmlEmptyMaps"] {
-        if id == String.from(x) { return Some(String.from("collections are plain values, so an empty one is never sent (eider-smithy#5)")) }
-    }
     for x in ["QueryProtocolIdempotencyTokenAutoFill",
               "RestJsonQueryIdempotencyTokenAutoFill",
               "QueryIdempotencyTokenAutoFill"] {

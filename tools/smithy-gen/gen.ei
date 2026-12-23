@@ -2329,7 +2329,7 @@ fn emit_rest_output(g: Gen, inout o: String, out_sid: String, inout hl: List[(St
                 ws(inout o, "            {into}.insert(String.from_bytes(bytes.slice(ln, {pre.len()}, ln.len())).unwrap_or(String.from(\"\")), String.from_bytes(h.value.copy()).unwrap_or(String.from(\"\")))")
                 w(inout o, r#"        }"#)
                 w(inout o, r#"    }"#)
-                if mode == OPT { ws(inout o, "    if {into}.len() > 0 {{ {fld} = Some({into}) }}") }
+                if mode == OPT { ws(inout o, "    {fld} = Some({into})") }
                 continue
             }
             None => {}

@@ -733,6 +733,12 @@ pub fn program(g: gen.Gen, name: String, protocol: String) -> Suite {
         head.push(String.from(l))
     }
     head.push("import aws.tests.protocol.{name} as svc")
+    for f in c.fns {
+        if bytes.find(f.bytes(), sys.lit("codec.parse_"), 0).is_some() {
+            head.push(String.from("import smithy.codec"))
+            break
+        }
+    }
     head.push(s(""))
     let cases = c.expect.len()
     let mut main: List[String] = List.new()
