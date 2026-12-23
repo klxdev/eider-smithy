@@ -1,0 +1,4 @@
+over the minimum: Content-Encoding gzip, smaller true, same content true
+under it: Content-Encoding -, smaller false, same content true
+not asked for: Content-Encoding -, smaller false, same content true
+already encoded: Content-Encoding br, gzip, smaller true, same content true

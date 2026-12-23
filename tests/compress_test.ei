@@ -1,0 +1,38 @@
+// smithy.compress: a request is gzipped when it asks for it and its body is large enough.
+
+import core.sys
+import std.bytes
+import compression.gzip
+import smithy.client as client
+import smithy.compress
+
+fn request(size: usize, compress: bool, encoding: str) -> client.Request {
+    let mut r = client.request("Put")
+    r.compress = compress
+    if encoding != "" { r.header("Content-Encoding", sys.lit(encoding)) }
+    for i in (0 as usize)..size { r.body.push((97 + i % 7) as u8) }
+    r
+}
+
+fn show(label: str, size: usize, compress: bool, encoding: str) uses io {
+    let before = request(size, compress, encoding)
+    let after = compress.gzipped(before.copy())
+    let enc = match client.header_value(after, "Content-Encoding") {
+        Some(v) => String.from_bytes(v).unwrap()
+        None => String.from("-")
+    }
+    let same = if bytes.eq(after.body, before.body) {
+        true
+    } else {
+        bytes.eq(gzip.decompress(after.body).unwrap(), before.body)
+    }
+    let smaller = after.body.len() < before.body.len()
+    print("{label}: Content-Encoding {enc}, smaller {smaller}, same content {same}")
+}
+
+fn main() uses io {
+    show("over the minimum", compress.MIN_SIZE, true, "")
+    show("under it", compress.MIN_SIZE - 1, true, "")
+    show("not asked for", compress.MIN_SIZE, false, "")
+    show("already encoded", compress.MIN_SIZE, true, "br")
+}
