@@ -27,6 +27,7 @@ Needs Eider 0.10.3 or newer (`smithy.rules` uses `std.regex`).
   `@uniqueItems` is checked; `@requestCompression` requests are decompressed (the package now
   depends on `compression`). Servers have `guarded` and `handler_for` to authenticate
   requests; `handler` authenticates nobody. Smithy's `httpMalformedRequestTests` run too.
+- `smithy-gen` fills `smithy.rules#operationContextParams` endpoint parameters from the input.
 - rpcv2Cbor clients and servers, ec2Query clients, and output event streams
   (`smithy.eventstream`) for restJson1 and restXml clients: the events arrive together, once
   the response has ended, so a stream that runs until the caller stops it (StartLiveTail) is
