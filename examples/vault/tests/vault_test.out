@@ -36,6 +36,9 @@ an empty API key: 401 [ApiKey]
 a bad token and a good key: 401 [Bearer error="invalid_token"]
 greet, basic it doesn't take: 401 [Bearer, ApiKey]
 greet, two headers: 401 [Bearer error="invalid_token"]
+greet, an API key of another spelling: 401 [ApiKey]
+greet, a presigned URL: 401 [Bearer, ApiKey]
+greet, another parameter: 200 {"caller":"anonymous"}
 no such operation: 404 []
 unsigned, unreadable body: 401 [AWS4-HMAC-SHA256]
 as signed: 200 {"caller":"sigv4:signer"}
@@ -55,7 +58,21 @@ no host: 401 [AWS4-HMAC-SHA256]
 an unsigned input header: 401 [AWS4-HMAC-SHA256]
 an unsigned content type: 401 [AWS4-HMAC-SHA256]
 an unsigned header nobody reads: 200 {"caller":"sigv4:signer"}
+signed for another deployment: 401 [AWS4-HMAC-SHA256]
+a verifier with no hosts: 401 [AWS4-HMAC-SHA256]
+a signed input header: 200 {"caller":"sigv4:signer"}
+a signed header split: 401 [AWS4-HMAC-SHA256]
+a repeated parameter: 401 [AWS4-HMAC-SHA256]
+a repeated parameter, reordered: 401 [AWS4-HMAC-SHA256]
+a signed user agent: 200 {"caller":"sigv4:signer"}
+an unsigned user agent: 200 {"caller":"sigv4:signer"}
 /sign/./x: 404 []
 /sign/y/../x: 404 []
 //sign/x: 404 []
 /sign//x: 404 []
+optional, a key with the wrong prefix: 401
+optional, a query key in another case: 401
+an input header added after signing: 401
+the same header, signed: signer
+a repeated list parameter: signer
+a repeated parameter of an open map: signer

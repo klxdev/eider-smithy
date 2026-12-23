@@ -9,6 +9,10 @@ with (`eider` in eider.toml), the PATCH its own.
   `@optionalAuth`, `@httpBearerAuth`, `@httpApiKeyAuth`, `@httpBasicAuth`, `aws.auth#sigv4`).
   New runtime modules `smithy.authn` and `smithy.sigv4`; the package now depends on `crypto`;
   `examples/vault` (eider-lang#287).
+- `authn.jwt_verifier` requires an issuer and an audience; `authn.sigv4_verifier` requires the
+  hosts the server answers to.
+- `smithy-gen` refuses a service or operation trait nothing defines, and warns when a server has
+  no authentication.
 - **Breaking** for a server whose model has these traits, which 0.10.0 ignored: `handler` takes
   `Verifiers`, and each method takes an `authn.Caller`. Such a client gets a `credentials`
   field. Models without them generate the same code as before.

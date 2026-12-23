@@ -225,27 +225,27 @@ fn authenticate(v: Verifiers, op: i32, r: http.Request) -> Result[authn.Caller, 
     if op == 0 {
         if authn.has_bearer(r.copy()) { return authn.bearer(v.bearer, r.copy()) }
         if authn.has_api_key(r.copy(), false, "X-Api-Key", "") { return authn.api_key(v.api_key, r.copy(), false, "X-Api-Key", "") }
-        return authn.unclaimed(r, true, r#"Bearer, ApiKey"#)
+        return authn.unclaimed(r, true, false, "X-Api-Key", r#"Bearer, ApiKey"#)
     }
     if op == 1 {
         return Ok(authn.anonymous())
     }
     if op == 2 {
         if authn.has_basic(r.copy()) { return authn.basic(v.basic, r.copy()) }
-        return authn.unclaimed(r, false, r#"Basic realm="api", charset="UTF-8""#)
+        return authn.unclaimed(r, false, false, "X-Api-Key", r#"Basic realm="api", charset="UTF-8""#)
     }
     if op == 3 {
         if authn.has_api_key(r.copy(), false, "X-Api-Key", "") { return authn.api_key(v.api_key, r.copy(), false, "X-Api-Key", "") }
-        return authn.unclaimed(r, false, r#"ApiKey"#)
+        return authn.unclaimed(r, false, false, "X-Api-Key", r#"ApiKey"#)
     }
     if op == 4 {
-        if authn.has_sigv4(r.copy()) { return authn.sigv4_request(v.sigv4, "vault", r.copy(), List[String.from("Vault-Mode")], List.new()) }
-        return authn.unclaimed(r, false, r#"AWS4-HMAC-SHA256"#)
+        if authn.has_sigv4(r.copy()) { return authn.sigv4_request(v.sigv4, "vault", r.copy(), List[String.from("Vault-Mode")], List.new(), List.new(), false) }
+        return authn.unclaimed(r, false, false, "X-Api-Key", r#"AWS4-HMAC-SHA256"#)
     }
     if op == 5 {
         if authn.has_bearer(r.copy()) { return authn.bearer(v.bearer, r.copy()) }
         if authn.has_api_key(r.copy(), false, "X-Api-Key", "") { return authn.api_key(v.api_key, r.copy(), false, "X-Api-Key", "") }
-        return authn.unclaimed(r, false, r#"Bearer, ApiKey"#)
+        return authn.unclaimed(r, false, false, "X-Api-Key", r#"Bearer, ApiKey"#)
     }
     Err(authn.Refusal(401, String.from("")))
 }

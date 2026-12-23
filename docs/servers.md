@@ -140,7 +140,8 @@ status. `..._Internal(message)` is a 500 whose message is not sent.
 What a server checks depends on the model. It takes one of two forms.
 
 **A model with no authentication traits gets no authentication.** `handler` calls your method for
-anyone who can reach the port. Add your own check with `guarded` or `handler_for`, below.
+anyone who can reach the port, and `smithy-gen` warns when it generates one. Add your own check
+with `guarded` or `handler_for`, below.
 
 **A model with `@auth`, `@httpBearerAuth`, `@httpApiKeyAuth`, `@httpBasicAuth` or
 `aws.auth#sigv4`** gets a server that refuses callers it can't verify. It can't be built without a
@@ -148,14 +149,18 @@ verifier for each scheme it uses:
 
     let h = server.handler(store.new(), server.Verifiers(bearer, basic, api_key, sigv4))
 
+Use `authn.jwt_verifier` for JWTs: it takes the issuer and the audience your service accepts.
+`auth.jwt_verifier` checks neither unless you set them, so it takes a token the same keys signed
+for another service.
+
 `Verifiers` has only the fields the model needs, in that order:
 
 | Field | Type | Ready-made |
 |---|---|---|
-| `bearer` | `http.auth.BearerVerifier` | `auth.jwt_verifier(validation, keys)` (JWT; `exp` required), `auth.token_table(...)` |
+| `bearer` | `http.auth.BearerVerifier` | `authn.jwt_verifier(validation, keys, issuer, audience)` (JWT), `auth.token_table(...)` |
 | `basic` | `http.auth.BasicVerifier` | `auth.basic_table(...)` |
 | `api_key` | `authn.ApiKeyVerifier` | `authn.api_key_table(...)` |
-| `sigv4` | `authn.SigV4` | `authn.sigv4_verifier(region, lookup)` |
+| `sigv4` | `authn.SigV4` | `authn.sigv4_verifier(region, hosts, lookup)` |
 
 Each method then takes the verified caller after `self`: `authn.Caller`, with `scheme`,
 `principal`, `scope` and `claims`. `examples/vault` uses every scheme.
@@ -163,7 +168,8 @@ Each method then takes the verified caller after `self`: `authn.Caller`, with `s
 The rules are Smithy's. An operation takes the schemes of its own `@auth`, else the service's
 `@auth`, else every scheme the service declares. `@auth([])` leaves an operation open.
 `@optionalAuth` also lets in a request with no credential at all, as `authn.anonymous()`; a
-credential that is there and wrong is still refused. The first scheme the request carries a
+request with an `Authorization` header, a presigned URL's signature or the service's API key is
+never anonymous, whatever scheme or letter case it uses. The first scheme the request carries a
 credential for decides, so a bad token isn't rescued by a good API key.
 
 A refusal is 401 `UnrecognizedClientException` with a `WWW-Authenticate` header, or 403
@@ -179,9 +185,22 @@ What to know before relying on it:
   `host`, `x-amz-date`, the body, and each header it carries that is an `x-amz-` one,
   `Content-Type`, `Content-Encoding` or one the input is read from. Refused: unsigned and
   chunk-signed payloads, presigned URLs, SigV4a, and paths with `.`, `..` or empty segments.
+- **SigV4 hosts.** The verifier lists the `Host` values the server answers to, and a request
+  signed for any other is refused. Behind a proxy, list what the client signs and have the proxy
+  pass `Host` through. Deployments that share keys, region, service name *and* host accept each
+  other's requests.
+- **SigV4 and repeats.** A signed header may appear once: send a list as one comma-separated
+  value. A query parameter may repeat only when the input reads it as a list, and the order of
+  its values is not signed.
+- **SigV4 and prefix headers.** With an empty `@httpPrefixHeaders` prefix, the map also gets
+  headers the transport adds after signing (such as `Accept-Encoding`); don't trust them.
 - **No rate limit** on failed attempts.
-- `httpDigestAuth` and custom schemes aren't generated: an operation that takes only those is a
-  generation error.
+- `httpDigestAuth`, `sigv4a`, `cognitoUserPools` and custom schemes aren't generated: an
+  operation that takes only those is a generation error.
+- **Generation fails** on a service or operation trait that nothing defines (a misspelling, a
+  missing `use`), on other `aws.auth` traits such as `unsignedPayload`, on `@optionalAuth` in a
+  service with no scheme, and on a SigV4 input header the client's transport sets
+  (`Content-Length`, `Connection`, `Expect`, `Transfer-Encoding`).
 
 With any model, `guarded(store, check)` runs your check first (None lets the request through), and
 `handler_for(open)` makes the service per request. On a server with authentication both also get

@@ -61,6 +61,21 @@ for side in client server; do
     echo "FAIL smithy-gen $side (differs from examples/vault/$side.ei)"; fail=1
   fi
 done
+# models whose authentication can't be honoured are refused, for a server and for a client,
+# with the message on the model's `// refused:` line
+for m in tools/smithy-gen/tests/refused/*.smithy; do
+  [ -x "$gen" ] || break
+  want=$(sed -n 's/^\/\/ refused: //p' "$m")
+  for side in client server; do
+    if got=$("$gen" $side -o "$here/target/refused.ei" "$m" 2>&1); then
+      echo "FAIL smithy-gen $side $m (generated, but should be refused)"; fail=1
+    elif printf '%s\n' "$got" | grep -qF -- "$want"; then
+      echo "ok   smithy-gen $side refuses $m"
+    else
+      echo "FAIL smithy-gen $side $m: $got"; fail=1
+    fi
+  done
+done
 if [ -n "$TSAN" ]; then
   T=$(mktemp -d)
   trap 'rm -rf "$T"' EXIT

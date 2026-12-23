@@ -14,6 +14,7 @@ import std.time
 import std.utf8
 import http
 import http.auth
+import http.jwt
 import smithy.sigv4
 
 /// Who the caller is. `scheme` is `bearer`, `basic`, `api_key` or `sigv4`, and empty for an
@@ -72,10 +73,50 @@ fn authorization(r: http.Request) -> Option[List[u8]] {
 }
 
 /// What a request that claims none of an operation's schemes gets: anonymous, when the
-/// operation allows it and the request carries no `Authorization` at all, else a refusal.
-pub fn unclaimed(r: http.Request, optional: bool, challenge: str) -> Result[Caller, Refusal] {
-    if optional && http.count_s(r.headers, "authorization") == 0 { return Ok(anonymous()) }
-    Err(denied(challenge))
+/// operation allows it and the request carries no credential at all, else a refusal. A
+/// credential is an `Authorization` header, a presigned URL's `X-Amz-Signature`, or the
+/// service's API key (`key_name`, empty when it has none) where the model puts it, in any
+/// letter case and with any scheme.
+pub fn unclaimed(r: http.Request, optional: bool, key_in_query: bool, key_name: str, challenge: str) -> Result[Caller, Refusal] {
+    let no: Result[Caller, Refusal] = Err(denied(challenge))
+    if !optional || http.count_s(r.headers, "authorization") != 0 || has_query(r, "x-amz-signature") { return no }
+    if key_name.len() > 0 {
+        if key_in_query {
+            if has_query(r, key_name) { return no }
+        } else {
+            for h in r.headers {
+                if http.eq_ci_s(h.name, key_name) { return no }
+            }
+        }
+    }
+    Ok(anonymous())
+}
+
+// whether the query has a parameter `name`, in any letter case
+fn has_query(r: http.Request, name: str) -> bool {
+    let want = sigv4.lower(sys.lit(name))
+    for part in bytes.split(r.query.copy(), 38) {
+        if bytes.eq(sigv4.lower(sigv4.uri_decode(query_key(part))), want) { return true }
+    }
+    false
+}
+
+fn query_key(part: List[u8]) -> List[u8] {
+    match bytes.find_byte(part, 61, 0) {
+        Some(i) => bytes.slice(part, 0, i)
+        None => part.copy()
+    }
+}
+
+// ------------------------------------------------------------------ JWTs
+
+/// `auth.jwt_verifier` with the issuer and the audience required: without them a token the
+/// same keys signed for another service is taken.
+pub fn jwt_verifier(v: jwt.Validation, keys: jwt.KeySet, issuer: str, audience: str) -> auth.BearerVerifier uses clock {
+    let mut strict = v.copy()
+    strict.issuer = Some(sys.lit(issuer))
+    strict.audience = Some(sys.lit(audience))
+    auth.jwt_verifier(strict, keys)
 }
 
 // ------------------------------------------------------------------ bearer and basic
@@ -192,11 +233,43 @@ pub fn api_key(verify: ApiKeyVerifier, r: http.Request, in_query: bool, name: st
 pub type SigV4Key = { secret: List[u8], session_token: List[u8], principal: List[u8] }
 
 /// Checks SigV4 signatures: `lookup` finds an access key id's secret, `region` is the one
-/// callers sign for, and a signature older or newer than `max_skew_secs` is refused.
-pub type SigV4 = { lookup: fn(List[u8]) -> Option[SigV4Key], region: String, max_skew_secs: i64 }
+/// callers sign for, `hosts` the `Host` values this server answers to (`api.example.com`, or
+/// `localhost:8080` off the default port), and a signature older or newer than `max_skew_secs`
+/// is refused.
+pub type SigV4 = { lookup: fn(List[u8]) -> Option[SigV4Key], region: String, hosts: List[String], max_skew_secs: i64 }
 
-/// A `SigV4` for `region` that allows five minutes of clock skew.
-pub fn sigv4_verifier(region: String, lookup: fn(List[u8]) -> Option[SigV4Key]) -> SigV4 { SigV4(lookup, region, 300) }
+/// A `SigV4` for `region` and `hosts` that allows five minutes of clock skew. A request signed
+/// for another host is refused, so it can't be replayed here from a deployment that shares the
+/// keys; with no hosts, every request is.
+pub fn sigv4_verifier(region: String, hosts: List[String], lookup: fn(List[u8]) -> Option[SigV4Key]) -> SigV4 { SigV4(lookup, region, hosts, 300) }
+
+fn our_host(hosts: List[String], host: List[u8]) -> bool {
+    let h = sigv4.lower(host)
+    for x in hosts {
+        if bytes.eq(sigv4.lower(x.bytes()), h) { return true }
+    }
+    false
+}
+
+// The signature covers the query sorted, so the order of a repeated parameter is not signed: a
+// repeat is taken only for a parameter the input reads as a list.
+fn ambiguous_query(query: List[u8], lists: List[String], open: bool) -> bool {
+    let mut seen: List[List[u8]] = List.new()
+    for part in bytes.split(query, 38) {
+        if part.len() == 0 { continue }
+        let k = sigv4.uri_decode(query_key(part))
+        if has_name(seen.copy(), k.copy()) && !open {
+            let mut listed = false
+            for x in lists {
+                if bytes.eq(x.bytes(), k) { listed = true }
+            }
+            if !listed { return true }
+        }
+        if seen.len() > 256 { return true }
+        seen.push(k)
+    }
+    false
+}
 
 pub fn has_sigv4(r: http.Request) -> bool { claims(r, sigv4.ALGORITHM) }
 
@@ -241,7 +314,8 @@ fn plain_path(path: List[u8]) -> bool {
     true
 }
 
-// headers a client or a proxy adds on the way, which a signature needn't cover
+// headers a client or a proxy adds on the way, which a signature needn't cover unless the
+// input is read from them
 fn in_transit(n: List[u8]) -> bool {
     for x in ["authorization", "user-agent", "x-amzn-trace-id", "connection", "expect", "transfer-encoding", "content-length"] {
         if bytes.eq(n, sys.lit(x)) { return true }
@@ -251,37 +325,45 @@ fn in_transit(n: List[u8]) -> bool {
 
 // whether an unsigned header named `n` (lower case) could change what the operation is given
 fn must_sign(n: List[u8], names: List[String], prefixes: List[String]) -> bool {
-    if in_transit(n) { return false }
-    if bytes.starts_with(n, sys.lit("x-amz-")) || bytes.eq(n, sys.lit("content-type")) || bytes.eq(n, sys.lit("content-encoding")) { return true }
+    if bytes.eq(n, sys.lit("authorization")) { return false }
     for x in names {
         if bytes.eq(n, sigv4.lower(x.bytes())) { return true }
     }
-    // (the client's transport adds Accept-Encoding after signing)
-    if bytes.eq(n, sys.lit("accept-encoding")) { return false }
     for x in prefixes {
-        if bytes.starts_with(n, sigv4.lower(x.bytes())) { return true }
+        if x.len() > 0 && bytes.starts_with(n, sigv4.lower(x.bytes())) { return true }
+    }
+    // (the client's transport adds Accept-Encoding after signing)
+    if in_transit(n) || bytes.eq(n, sys.lit("accept-encoding")) { return false }
+    if bytes.starts_with(n, sys.lit("x-amz-")) || bytes.eq(n, sys.lit("content-type")) || bytes.eq(n, sys.lit("content-encoding")) { return true }
+    // an empty prefix reads every other header
+    for x in prefixes {
+        if x.len() == 0 { return true }
     }
     false
 }
 
-/// Checks a request signed for `service`. It must sign `host`, `x-amz-date`, its body
+/// Checks a request signed for `service`. Its `Host` must be one of the verifier's, and it
+/// may not repeat a signed header, nor a query parameter unless the input reads it as a list
+/// (`lists`, or any with `open`): only the first would be read, or the order isn't signed.
+/// It must sign `host`, `x-amz-date`, its body
 /// (unsigned and chunk-signed payloads are refused), and every header it carries that is an
 /// `x-amz-` one, `Content-Type`, `Content-Encoding`, or one the operation's input is read from
 /// (`names` and `prefixes`). Its path must have no `.`, `..` or empty segment.
-pub fn sigv4_request(v: SigV4, service: str, r: http.Request, names: List[String], prefixes: List[String]) -> Result[Caller, Refusal] uses clock {
+pub fn sigv4_request(v: SigV4, service: str, r: http.Request, names: List[String], prefixes: List[String], lists: List[String], open: bool) -> Result[Caller, Refusal] uses clock {
     let challenge = sigv4.ALGORITHM
     let no: Result[Caller, Refusal] = Err(denied(challenge))
     let value = match authorization(r) {
         Some(x) => x
         None => return no
     }
-    if !plain_path(r.path.copy()) { return no }
+    if !plain_path(r.path.copy()) || ambiguous_query(r.query.copy(), lists, open) { return no }
     let s = match parse_signed(value) {
         Some(x) => x
         None => return no
     }
     if s.names.len() > 64 || http.count_s(r.headers, "x-amz-date") != 1 || http.count_s(r.headers, "host") != 1 { return no }
     if !has_name(s.names.copy(), sys.lit("host")) || !has_name(s.names.copy(), sys.lit("x-amz-date")) { return no }
+    if !our_host(v.hosts.copy(), http.find_s(r.headers, "host").unwrap_or(List.new())) { return no }
     let stamp = http.find_s(r.headers, "x-amz-date").unwrap_or(List.new())
     let when = match sigv4.stamp_secs(stamp) {
         Some(t) => t
@@ -296,6 +378,7 @@ pub fn sigv4_request(v: SigV4, service: str, r: http.Request, names: List[String
     for h in r.headers {
         let n = sigv4.lower(h.name)
         if has_name(s.names.copy(), n) {
+            if http.count(r.headers, n.copy()) != 1 { return no }
             covered.push(h.copy())
         } else if must_sign(n, names.copy(), prefixes.copy()) {
             return no
@@ -350,6 +433,13 @@ fn set(inout headers: List[http.Header], name: str, value: List[u8]) {
     }
     kept.push(http.Header(sys.lit(name), value))
     headers = kept
+}
+
+fn transport_owned(n: List[u8]) -> bool {
+    for x in ["authorization", "connection", "expect", "transfer-encoding", "content-length"] {
+        if bytes.eq(n, sys.lit(x)) { return true }
+    }
+    false
 }
 
 // the Host header of `url` and where its path starts
@@ -422,8 +512,8 @@ pub fn apply(c: Credentials, schemes: List[Scheme], method: List[u8], url: List[
 }
 
 /// Signs a request at `stamp`: adds `X-Amz-Date`, `X-Amz-Security-Token` (with a session
-/// token) and `Authorization`, over `Host` and every header given (but those that change on
-/// the way, such as `User-Agent` and `Content-Length`).
+/// token) and `Authorization`, over `Host` and every header given (but those the transport
+/// owns, such as `Content-Length` and `Connection`).
 pub fn sign(k: SigV4Credentials, service: List[u8], method: List[u8], url: List[u8], inout headers: List[http.Header], body: List[u8], stamp: List[u8]) {
     let (host, start) = split_url(url)
     let q = bytes.find_byte(url, 63, start)
@@ -436,7 +526,7 @@ pub fn sign(k: SigV4Credentials, service: List[u8], method: List[u8], url: List[
     covered.push(http.Header(sys.lit("host"), host))
     for h in headers {
         let n = sigv4.lower(h.name)
-        if !in_transit(n) && !bytes.eq(n, sys.lit("host")) { covered.push(h.copy()) }
+        if !transport_owned(n) && !bytes.eq(n, sys.lit("host")) { covered.push(h.copy()) }
     }
     let names = sigv4.signed_names(covered.copy())
     let req = sigv4.Request(method.copy(), path, query, covered, sigv4.hash(body))

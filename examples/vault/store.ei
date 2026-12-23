@@ -50,11 +50,9 @@ pub fn jwt_secret() -> List[u8] { sys.lit("an example secret of 32 bytes...") }
 
 /// The verifiers: HS256 JWTs from `https://issuer.example` for `vault`, and fixed tables for
 /// the other schemes.
-pub fn verifiers() -> server.Verifiers uses clock {
-    let mut v = jwt.validation(List[jwt.HS256])
-    v.issuer = Some(sys.lit("https://issuer.example"))
-    v.audience = Some(sys.lit("vault"))
-    let jwts = auth.jwt_verifier(v, jwt.keyset().add("k1", jwt.Secret(jwt_secret())))
+pub fn verifiers(hosts: List[String]) -> server.Verifiers uses clock {
+    let keyset = jwt.keyset().add("k1", jwt.Secret(jwt_secret()))
+    let jwts = authn.jwt_verifier(jwt.validation(List[jwt.HS256]), keyset, "https://issuer.example", "vault")
     let bearer: auth.BearerVerifier = |token: List[u8]| -> auth.Verdict {
         // a token this service knows but lets do nothing here
         if auth.secret_eq(token, sys.lit("read-only-token")) { return auth.Forbidden(sys.lit("write")) }
@@ -62,7 +60,7 @@ pub fn verifiers() -> server.Verifiers uses clock {
     }
     let basic = auth.basic_table(List[(sys.lit("ann"), sys.lit("s3cret"))])
     let keys = authn.api_key_table(List[(sys.lit("key-123"), sys.lit("robot"))])
-    let sigv4 = authn.sigv4_verifier(String.from("eu-west-1"), |id: List[u8]| -> Option[authn.SigV4Key] {
+    let sigv4 = authn.sigv4_verifier(String.from("eu-west-1"), hosts, |id: List[u8]| -> Option[authn.SigV4Key] {
         if bytes.eq(id, sys.lit("AKIDEXAMPLE")) { return Some(authn.SigV4Key(sys.lit("long-secret"), List.new(), sys.lit("signer"))) }
         if bytes.eq(id, sys.lit("AKIDSESSION")) { return Some(authn.SigV4Key(sys.lit("short-secret"), sys.lit("tok-1"), sys.lit("session"))) }
         None

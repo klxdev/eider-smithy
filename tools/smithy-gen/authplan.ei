@@ -7,6 +7,7 @@ import std.strings
 import core.sys
 import json
 import smithy.model
+import smithy.prelude
 import smithy_gen.gen
 
 pub const BEARER: str = "smithy.api#httpBearerAuth"
@@ -16,7 +17,9 @@ pub const SIGV4: str = "aws.auth#sigv4"
 
 /// One operation: the trait ids it accepts, in order of priority (empty: it asks for no
 /// authentication), and whether an anonymous caller is let in too.
-pub type Op = { schemes: List[String], optional: bool, headers: List[String], prefixes: List[String] }
+/// `headers` and `prefixes` name the headers the input is read from, `lists` the query
+/// parameters it reads as lists, and `open` is set when `@httpQueryParams` takes lists too.
+pub type Op = { schemes: List[String], optional: bool, headers: List[String], prefixes: List[String], lists: List[String], open: bool }
 
 /// The service's plan: `ops` in the order of the generator's operations, `used` the schemes
 /// any of them accepts (empty: the module has no authentication), and what the API key and
@@ -34,12 +37,56 @@ fn has_id(xs: List[String], x: String) -> bool {
     false
 }
 
+// schemes that are known and can't be generated
+fn known_unsupported(id: String) -> bool { id == s("smithy.api#httpDigestAuth") || id == s("aws.auth#sigv4a") || id == s("aws.auth#cognitoUserPools") }
+
 fn is_scheme(m: model.Model, id: String) -> bool {
-    if supported(id.copy()) || id == s("smithy.api#httpDigestAuth") { return true }
+    if supported(id.copy()) || known_unsupported(id.copy()) { return true }
     match model.shape_s(m, id) {
         Some(sh) => model.has_trait(sh.traits.copy(), "smithy.api#authDefinition")
         None => false
     }
+}
+
+// traits whose definitions models commonly leave out, and which don't say who may call
+const UNDEFINED_OK: str = "aws.api# aws.protocols# smithy.protocols# smithy.rules# smithy.waiters# smithy.test# aws.customizations# aws.iam# aws.cloudformation# smithy.framework#"
+
+fn in_words(words: List[u8], w: List[u8]) -> bool {
+    for x in bytes.split(words, 32) {
+        if bytes.eq(x, w) { return true }
+    }
+    false
+}
+
+// A trait nothing is known about may be a misspelled or forgotten authentication trait, so it
+// stops the generation rather than being passed over.
+fn known_trait(m: model.Model, id: String) -> bool {
+    let b = id.bytes()
+    let hash = match bytes.find_byte(b, 35, 0) { Some(i) => i, None => return false }
+    let ns = bytes.slice(b, 0, hash + 1)
+    if bytes.eq(ns, sys.lit("aws.auth#")) { return supported(id.copy()) || known_unsupported(id.copy()) }
+    if bytes.eq(ns, sys.lit("smithy.api#")) { return in_words(prelude.names(), bytes.slice(b, hash + 1, b.len())) }
+    if model.shape_s(m, id.copy()).is_some() { return true }
+    in_words(sys.lit(UNDEFINED_OK), ns)
+}
+
+fn check_traits(m: model.Model, traits: List[model.Trait], where_: String) -> Result[(), String] {
+    for t in traits {
+        if !known_trait(m, t.id.copy()) {
+            let mut e = where_.copy()
+            e.append(s(": unknown or unsupported trait, which could be an authentication trait: "))
+            e.append(t.id.copy())
+            e.append(s(" (check its spelling and `use`, or add the file that defines it to the model)"))
+            return Err(e)
+        }
+    }
+    Ok(())
+}
+
+// headers a client's transport owns: a signature can't be relied on to cover them
+fn unsignable(name: String) -> bool {
+    let n = strings.to_lower(name.copy())
+    n == s("authorization") || n == s("connection") || n == s("expect") || n == s("transfer-encoding") || n == s("content-length")
 }
 
 fn by_bytes(a: String, b: String) -> Ordering {
@@ -86,6 +133,7 @@ fn field_text(d: json.Doc, node: Option[u32], key: str) -> String {
 
 pub fn plan(g: gen.Gen) -> Result[Plan, String] {
     let st = gen.shape_traits(g, g.svc_id.copy())
+    check_traits(g.m, st.copy(), g.svc_id.copy())?
     let mut declared: List[String] = List.new()
     for t in st {
         if is_scheme(g.m, t.id.copy()) { declared.push(t.id.copy()) }
@@ -103,6 +151,12 @@ pub fn plan(g: gen.Gen) -> Result[Plan, String] {
     let mut used: List[String] = List.new()
     for oid in g.ops {
         let ot = gen.shape_traits(g, oid.copy())
+        check_traits(g.m, ot.copy(), oid.copy())?
+        if model.has_trait(ot.copy(), "smithy.api#optionalAuth") && declared.len() == 0 {
+            let mut e = oid.copy()
+            e.append(s(": @optionalAuth, but the service declares no authentication scheme"))
+            return Err(e)
+        }
         let want = match model.trait_of(ot.copy(), "smithy.api#auth") {
             Some(n) => {
                 let l = listed(g.m.doc, n)?
@@ -132,6 +186,8 @@ pub fn plan(g: gen.Gen) -> Result[Plan, String] {
         // the headers the input is read from: a signature has to cover them
         let mut headers: List[String] = List.new()
         let mut prefixes: List[String] = List.new()
+        let mut lists: List[String] = List.new()
+        let mut open = false
         let inp = gen.io_target(g, oid.copy(), "input")
         if !inp.is_empty() {
             for mem in gen.members(g, inp) {
@@ -143,9 +199,30 @@ pub fn plan(g: gen.Gen) -> Result[Plan, String] {
                     Some(x) => prefixes.push(x)
                     None => {}
                 }
+                match gen.trait_str(g, mem.traits.copy(), "smithy.api#httpQuery") {
+                    Some(x) => {
+                        if gen.kind(g, mem.target.copy()) == s("list") { lists.push(x) }
+                    }
+                    None => {}
+                }
+                if model.has_trait(mem.traits.copy(), "smithy.api#httpQueryParams") {
+                    for part in gen.members(g, mem.target.copy()) {
+                        if part.name == s("value") && gen.kind(g, part.target.copy()) == s("list") { open = true }
+                    }
+                }
             }
         }
-        ops.push(Op(take, optional, headers, prefixes))
+        if has_id(take.copy(), s(SIGV4)) {
+            for h in headers {
+                if unsignable(h.copy()) {
+                    let mut e = oid.copy()
+                    e.append(s(": SigV4 can't cover this input header, which the client's transport sets: "))
+                    e.append(h.copy())
+                    return Err(e)
+                }
+            }
+        }
+        ops.push(Op(take, optional, headers, prefixes, lists, open))
     }
     let key = model.trait_of(st.copy(), API_KEY)
     let sig = model.trait_of(st.copy(), SIGV4)

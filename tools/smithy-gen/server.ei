@@ -969,13 +969,17 @@ fn emit_secured_entry(g: gen.Gen, inout o: String, pl: authplan.Plan, svc: Strin
                     let n = q(pl.signing_name.copy())
                     let hs = strings(x.headers.copy())
                     let ps = strings(x.prefixes.copy())
-                    ws(inout o, "        if authn.has_sigv4(r.copy()) {{ return authn.sigv4_request(v.sigv4, {n}, r.copy(), {hs}, {ps}) }}")
+                    let ls = strings(x.lists.copy())
+                    let open = if x.open { "true" } else { "false" }
+                    ws(inout o, "        if authn.has_sigv4(r.copy()) {{ return authn.sigv4_request(v.sigv4, {n}, r.copy(), {hs}, {ps}, {ls}, {open}) }}")
                     challenges.push(s("AWS4-HMAC-SHA256"))
                 }
             }
             let opt = if x.optional { "true" } else { "false" }
             let ch = gen.commas(challenges)
-            ws(inout o, "        return authn.unclaimed(r, {opt}, r#\"{ch}\"#)")
+            let inq = if pl.key_in_query { "true" } else { "false" }
+            let key = q(if authplan.takes(pl, authplan.API_KEY) { pl.key_name.copy() } else { s("") })
+            ws(inout o, "        return authn.unclaimed(r, {opt}, {inq}, {key}, r#\"{ch}\"#)")
         }
         w(inout o, r#"    }"#)
         at += 1
