@@ -3,6 +3,105 @@
 `smithy-gen` turns a model into Eider for both sides of a service. `examples/notes` is a
 complete one: a model, the two generated modules, a handler and an end-to-end test.
 
+## Build a service, start to finish
+
+It needs Eider 0.10.3 or newer.
+
+**1. The generator.** Build `smithy-gen` once, from a clone of this repository:
+
+    git clone https://github.com/klxdev/eider-smithy.git
+    cd eider-smithy && sh scripts/build.sh && export SMITHY_GEN=$PWD/target/bin/smithy-gen
+    cd ..
+
+**2. A package and its model.**
+
+    eider new greet && cd greet
+
+`greet.smithy`:
+
+    $version: "2"
+
+    namespace example.greet
+
+    @aws.protocols#restJson1
+    service Greeter {
+        version: "2026-01-01"
+        operations: [Greet]
+    }
+
+    @readonly
+    @http(method: "GET", uri: "/greet/{name}")
+    operation Greet {
+        input := {
+            @required
+            @httpLabel
+            @length(max: 20)
+            name: String
+        }
+        output := {
+            @required
+            greeting: String
+        }
+    }
+
+**3. Generate, and add the dependencies.**
+
+    $SMITHY_GEN server -o server.ei greet.smithy
+    $SMITHY_GEN client -o client.ei greet.smithy
+    eider eider-pkg add smithy --git https://github.com/klxdev/eider-smithy.git --rev main --uses clock,io
+    eider eider-pkg add json --git https://github.com/klxdev/eider-json.git --version 0.10.0
+    eider eider-pkg add http --git https://github.com/klxdev/eider-http.git --version 0.10.0 --uses clock,fs,io,net,threads
+
+**4. The handler.** Replace `main.ei`:
+
+    import std.io
+    import std.net
+    import std.service
+    import std.task
+    import http.server as listener
+    import greet.server
+
+    type Hello = { punctuation: String }
+
+    impl server.GreeterService for Hello {
+        fn greet(self, input: server.GreetInput) -> Result[server.GreetOutput, server.GreetError] {
+            let mut g = String.from("hello, ")
+            g.append(input.name.copy())
+            g.append(self.punctuation.copy())
+            Ok(server.GreetOutput(g))
+        }
+    }
+
+    fn main() uses net, io, clock, threads, fs {
+        let srv = listener.listen(net.ipv4(127, 0, 0, 1, 8080), listener.config()).unwrap()
+        let stop = task.root()
+        // SIGTERM or Ctrl-C stops the server once the requests in flight are answered
+        let signals = service.cancel_on_term(stop).unwrap()
+        io.outln("listening on http://127.0.0.1:8080".bytes())
+        let _stats = srv.serve(server.handler(Hello(String.from("!"))), stop).unwrap()
+        let _signal = signals.join()
+    }
+
+**5. Run it.**
+
+    eider build main.ei -o greet-server && ./greet-server
+
+and from another terminal:
+
+    $ curl http://127.0.0.1:8080/greet/sam
+    {"greeting":"hello, sam!"}
+
+A name over 20 characters is answered with a 400 `ValidationException`, without your method
+being called. From Eider, call it with the generated client:
+
+    let c = client.new(String.from("http://127.0.0.1:8080")).unwrap()
+    let out = client.greet(c, client.new_greet_input(String.from("sam")))
+
+Change the model, run step 3's two `smithy-gen` lines again, and the compiler shows what the
+handler has to follow. Before real use, add authentication (below) and TLS (`http.secure`).
+
+## The parts
+
     smithy-gen server -o server.ei model/notes.smithy
     smithy-gen client -o client.ei model/notes.smithy
 
@@ -66,7 +165,7 @@ constant time, verify a token) and TLS are the application's.
 
 ## Client
 
-    let c = client.new("http://127.0.0.1:8080").unwrap()
+    let c = client.new(String.from("http://127.0.0.1:8080")).unwrap()
     let out = client.get_note(c, client.new_get_note_input(String.from("a1")))
 
 Optional lists and maps are `Option`s here too. One attempt per call, no signing. For AWS services use eider-aws.

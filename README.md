@@ -23,7 +23,7 @@ The plan and its issues are in [#7](https://github.com/klxdev/eider-smithy/issue
 ## Clients and servers
 
 `smithy-gen client` and `smithy-gen server` generate both sides of a restJson1, awsJson or rpcv2Cbor
-service from its model: see [docs/servers.md](docs/servers.md) and `examples/notes`. A generated
+service from its model: see [docs/servers.md](docs/servers.md) and `examples/notes`; the guide starts with a walkthrough from an empty directory. A generated
 server authenticates nobody unless you add a check.
 
 ## smithy-gen
@@ -42,7 +42,7 @@ target/bin/smithy-gen model --module <name> [--dir <models dir>] [--service <sha
     [--header <file>] [-o out.ei] <file.json|file.smithy> ...
 ```
 
-`aws` writes eider-aws's 11 service modules (`sts.ei`, `dynamodb.ei`, ..., or the model
+`aws` writes eider-aws's 12 service modules (`sts.ei`, `dynamodb.ei`, ..., or the model
 directories named) to `dir`; `aws-protocol-tests` writes eider-aws's clients for Smithy's AWS
 protocol test services (`tests/protocol/json10.ei`, ...) and, with `--tests`, their test
 programs (`protocol_json10_test.ei` and `.out`: every client request and response case of
@@ -60,12 +60,12 @@ eider-aws's service modules and protocol tests are its output (eider-aws's
 `scripts/generate.sh`):
 
 - `sh scripts/gen-check.sh [api-models-aws checkout] [eider-aws checkout] [smithy checkout]`
-  generates the 11 services, the 5 protocol test clients and their test programs (from the
+  generates the 12 services, the protocol test clients and their test programs (from the
   `.smithy` files and from smithy-ast's JSON AST of them) and compares each with eider-aws's
   committed file
   (`git show $EIDER_AWS_REF:<file>`, HEAD by default; the models and smithy are fetched into
   `target/` at the pinned commits when not given, and eider-aws defaults to `../eider-aws`).
-  The 11 services take about 0.2 s to generate.
+  The 12 services take about half a second to generate.
 - `scripts/test.sh` checks the fixtures in `tools/smithy-gen/tests` offline: each model, as IDL
   and as JSON AST, gives the module committed next to it (the `.ei`).
 
@@ -102,5 +102,5 @@ uses = ["clock", "fs", "io", "net", "threads"]
 ```sh
 sh scripts/build.sh     # fetch the dependencies, check every module, build target/bin/smithy-gen
 sh scripts/test.sh      # build, then run tests/*.ei against their .out files, and smithy-gen's fixtures
-sh scripts/gen-check.sh # smithy-gen's output against eider-aws's 11 generated modules
+sh scripts/gen-check.sh # smithy-gen's output against eider-aws's generated modules
 ```
