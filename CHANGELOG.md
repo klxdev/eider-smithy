@@ -9,6 +9,8 @@ with (`eider` in eider.toml), the PATCH its own.
 - smithy-gen, AWS clients of awsJson services: operations with an output event stream are
   generated, returning a `<Operation>Stream` read as events arrive (CloudWatch Logs
   `StartLiveTail`, `GetLogObject`). They use eider-aws's `aws.streaming`.
+- smithy-gen, AWS: `aws.sqs` checks the MD5 checksums SQS returns, on eider-aws's
+  `aws.message_md5`.
 - Generated servers and clients follow the model's authentication traits (`@auth`,
   `@optionalAuth`, `@httpBearerAuth`, `@httpApiKeyAuth`, `@httpBasicAuth`, `aws.auth#sigv4`).
   New runtime modules `smithy.authn` and `smithy.sigv4`; the package now depends on `crypto`;

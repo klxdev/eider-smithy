@@ -24,8 +24,10 @@ import smithy.model
 /// (`aws.auth#unsignedPayload`, `aws.protocols#httpChecksum`,
 /// `aws.customizations#s3UnwrappedXmlOutput`) are honored, and whether a leading `/{Bucket}`
 /// label is left out of REST paths (S3: the bucket is in the endpoint).
-/// `server`: the module is a server's (`with_errors` sets it).
-pub type Options = { proto: String, invoke: String, aws_traits: bool, bucket_in_host: bool, server: bool }
+/// `server`: the module is a server's (`with_errors` sets it). `checked`: the awsJson operations
+/// whose output goes through a `check_<operation>(c, input, out)` before it is returned; the
+/// layer that names them writes those functions (aws.ei: SQS's message checksums).
+pub type Options = { proto: String, invoke: String, aws_traits: bool, bucket_in_host: bool, server: bool, checked: List[String] }
 
 pub type Gen = {
     m: model.Model,
@@ -2655,7 +2657,13 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             w(inout o, "        Ok(x) => x")
             w(inout o, "        Err(m) => return Err(client.Decode(m))")
             w(inout o, r#"    }"#)
-            ws(inout o, "    Ok(jd_{type_name(g, out.copy())}(d, d.root))")
+            if g.opts.checked.contains(oname) {
+                ws(inout o, "    let out = jd_{type_name(g, out.copy())}(d, d.root)")
+                ws(inout o, "    check_{snake(oname.copy())}(c, input, out)?")
+                w(inout o, "    Ok(out)")
+            } else {
+                ws(inout o, "    Ok(jd_{type_name(g, out.copy())}(d, d.root))")
+            }
         } else if ec2(g) {
             // the members are the root element's own children
             w(inout o, r#"    let d = match codec.x_parse(resp.body) {"#)
