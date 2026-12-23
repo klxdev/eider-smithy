@@ -93,6 +93,42 @@ fn enum_values(g: gen.Gen, sid: String, mtraits: List[model.Trait]) -> List[Stri
     out
 }
 
+/// The enum values a refusal lists: those not marked internal.
+fn enum_shown(g: gen.Gen, sid: String, mtraits: List[model.Trait]) -> List[String] {
+    let mut out: List[String] = List.new()
+    if is(shape_kind(g, sid.copy()), "enum") {
+        for mem in gen.members(g, sid.copy()) {
+            if model.has_trait(mem.traits.copy(), "smithy.api#internal") { continue }
+            out.push(gen.trait_str(g, mem.traits.copy(), "smithy.api#enumValue").unwrap_or(mem.name.copy()))
+        }
+        return out
+    }
+    match constraint(g, sid, mtraits, "smithy.api#enum") {
+        Some(v) => {
+            let d = g.m.doc
+            for i in 0..json.len(d, v) {
+                let one = json.at(d, v, i).unwrap()
+                let mut internal = false
+                match json.field(d, one, "tags") {
+                    Some(tags) => {
+                        for j in 0..json.len(d, tags) {
+                            if bytes.eq(json.as_str(d, json.at(d, tags, j).unwrap()).unwrap_or(List.new()), sys.lit("internal")) { internal = true }
+                        }
+                    }
+                    None => {}
+                }
+                if internal { continue }
+                match gen.field_str(d, one, "value") {
+                    Some(x) => out.push(x)
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    out
+}
+
 /// The constraint checks of the value `v` (of shape `sid`), at the path in `p`.
 fn checks(g: gen.Gen, inout o: String, v: str, p: str, sid: String, mtraits: List[model.Trait], ind: i32) {
     let k = shape_kind(g, sid.copy())
@@ -125,7 +161,10 @@ fn checks(g: gen.Gen, inout o: String, v: str, p: str, sid: String, mtraits: Lis
             }
             None => {}
         }
+        let sid_e = sid.copy()
+        let mtraits_e = mtraits.copy()
         let values = enum_values(g, sid, mtraits)
+        let values_len = values.len()
         if values.len() > 0 {
             let mut items: List[String] = List.new()
             for x in values {
@@ -133,7 +172,18 @@ fn checks(g: gen.Gen, inout o: String, v: str, p: str, sid: String, mtraits: Lis
                 items.push("String.from({lit})")
             }
             let list = gen.commas(items)
-            ws(inout o, "{pad}server.check_enum(inout cx, {p}.copy(), {v}.copy(), List[{list}])")
+            let shown = enum_shown(g, sid_e, mtraits_e)
+            if shown.len() == values_len {
+                ws(inout o, "{pad}server.check_enum(inout cx, {p}.copy(), {v}.copy(), List[{list}])")
+            } else {
+                let mut some: List[String] = List.new()
+                for x in shown {
+                    let lit = q(x.copy())
+                    some.push("String.from({lit})")
+                }
+                let visible = gen.commas(some)
+                ws(inout o, "{pad}server.check_enum_hiding(inout cx, {p}.copy(), {v}.copy(), List[{list}], List[{visible}])")
+            }
         }
     }
 }
@@ -275,7 +325,7 @@ fn emit_decoders(g: gen.Gen, inout o: String, wanted: Map[String, bool]) {
                 w(inout o, r#"        None => {}"#)
                 w(inout o, r#"    }"#)
             }
-            w(inout o, r#"    if set != 1 { server.bad(inout cx, "a union takes exactly one member") }"#)
+            w(inout o, r#"    if set != 1 || server.set_members(d, id) != 1 { server.bad(inout cx, "a union takes exactly one member") }"#)
             w(inout o, "    out")
             w(inout o, r#"}"#)
             w(inout o, "")
@@ -1012,30 +1062,22 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
         let inp = gen.io_target(g, oid.copy(), "input")
         let out = gen.io_target(g, oid.copy(), "output")
         let (_, _, code) = http_trait(g, oid.copy())
-        let want = if inp.is_empty() { s("") } else { media(g, inp.copy(), false) }
+        let no_body = rest(g) && (inp.is_empty() || payload_member(g, inp.copy()).is_none() && body_members(g, inp.copy(), false).len() == 0)
+        let want = if no_body { s("-") } else if inp.is_empty() { s("") } else { media(g, inp.copy(), false) }
         let give = if out.is_empty() { s("") } else { media(g, out.copy(), true) }
         ws(inout o, "fn serve_{fname}[S: {svc}](s: S, r: http.Request, labels: List[List[u8]]) -> http.Response {effects} {{")
-        let compressed = model.has_trait(gen.shape_traits(g, oid.copy()), "smithy.api#requestCompression")
-        if compressed {
-            w(inout o, r#"    let r = match server.inflate(r) {"#)
-            w(inout o, "        Ok(x) => x")
-            w(inout o, "        Err(x) => return x")
-            w(inout o, r#"    }"#)
-        }
         let wq = q(want)
         let gq = q(give)
-        ws(inout o, "    match server.negotiate({p}, r.copy(), {wq}, {gq}) {{")
-        w(inout o, "        Some(x) => return x")
-        w(inout o, r#"        None => {}"#)
-        w(inout o, r#"    }"#)
         let call = if inp.is_empty() {
-            "s.{fname}()"
-        } else {
-            w(inout o, "    let mut cx = server.cx()")
-            ws(inout o, "    let input = in_{fname}(inout cx, r, labels)")
-            ws(inout o, "    match server.rejected({p}, cx) {{")
+            ws(inout o, "    match read_{fname}(r) {{")
             w(inout o, "        Some(x) => return x")
             w(inout o, r#"        None => {}"#)
+            w(inout o, r#"    }"#)
+            "s.{fname}()"
+        } else {
+            ws(inout o, "    let input = match read_{fname}(r, labels) {{")
+            w(inout o, "        Ok(x) => x")
+            w(inout o, "        Err(x) => return x")
             w(inout o, r#"    }"#)
             "s.{fname}(input)"
         }
@@ -1056,6 +1098,37 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
         ws(inout o, "            {oname}Error_Internal(_) => server.internal({p})")
         w(inout o, r#"        }"#)
         w(inout o, r#"    }"#)
+        w(inout o, r#"}"#)
+        w(inout o, "")
+        let compressed = model.has_trait(gen.shape_traits(g, oid.copy()), "smithy.api#requestCompression")
+        w(inout o, "/// The request as the operation's input, or the response that refuses it.")
+        if inp.is_empty() {
+            ws(inout o, "fn read_{fname}(r: http.Request) -> Option[http.Response] {{")
+        } else {
+            ws(inout o, "fn read_{fname}(r0: http.Request, labels: List[List[u8]]) -> Result[{gen.type_name(g, inp.copy())}, http.Response] {{")
+        }
+        if compressed && !inp.is_empty() {
+            w(inout o, r#"    let r = match server.inflate(r0) {"#)
+            w(inout o, "        Ok(x) => x")
+            w(inout o, "        Err(x) => return Err(x)")
+            w(inout o, r#"    }"#)
+        } else if !inp.is_empty() {
+            w(inout o, "    let r = r0.copy()")
+        }
+        if inp.is_empty() {
+            ws(inout o, "    server.negotiate({p}, r, {wq}, {gq})")
+        } else {
+            ws(inout o, "    match server.negotiate({p}, r.copy(), {wq}, {gq}) {{")
+            w(inout o, "        Some(x) => return Err(x)")
+            w(inout o, r#"        None => {}"#)
+            w(inout o, r#"    }"#)
+            w(inout o, "    let mut cx = server.cx()")
+            ws(inout o, "    let input = in_{fname}(inout cx, r, labels)")
+            ws(inout o, "    match server.rejected({p}, cx) {{")
+            w(inout o, "        Some(x) => Err(x)")
+            w(inout o, "        None => Ok(input)")
+            w(inout o, r#"    }"#)
+        }
         w(inout o, r#"}"#)
         w(inout o, "")
         if !inp.is_empty() { emit_input(g, inout o, oid.copy(), fname.copy(), inp.copy()) }

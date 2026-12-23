@@ -123,13 +123,19 @@ pub fn check_pattern(inout c: Cx, path: String, v: String, pattern: str) {
 
 /// An enum's value: `values` is the permitted ones.
 pub fn check_enum(inout c: Cx, path: String, v: String, values: List[String]) {
+    check_enum_hiding(inout c, path, v, values.copy(), values)
+}
+
+/// `check_enum` for an enum with internal values: they are accepted, and the refusal lists
+/// only the `shown` ones.
+pub fn check_enum_hiding(inout c: Cx, path: String, v: String, values: List[String], shown: List[String]) {
     for x in values {
         if x.copy() == v { return }
     }
     let mut rest = String.from("Member must satisfy enum value set: [")
-    for i in 0..values.len() {
+    for i in 0..shown.len() {
         if i > 0 { rest.push_str(", ") }
-        rest.append(values[i].copy())
+        rest.append(shown[i].copy())
     }
     rest.push_str("]")
     fail(inout c, path, String.from(""), rest)
@@ -344,7 +350,8 @@ pub fn text_ts(inout c: Cx, b: List[u8], f: u8) -> time.Timestamp {
     } else if f == codec.HTTP_DATE {
         bytes.find_byte(b, 44, 0).is_some()
     } else {
-        b.len() >= 20 && b[10] == 84
+        // A date-time is in UTC: an offset is refused.
+        b.len() >= 20 && b[10] == 84 && b[b.len() - 1] == 90
     }
     if shaped {
         match codec.parse_ts(b) {
@@ -588,10 +595,26 @@ fn media_type(v: List[u8]) -> List[u8] {
     codec.lower(bytes.trim(t))
 }
 
-/// 415 when the request's body is said to be something other than `want` (`""`: anything);
+/// The number of members of an object that are set: not null, and not the `__type` hint.
+pub fn set_members(d: json.Doc, id: u32) -> u32 {
+    let mut n: u32 = 0
+    for i in 0..json.len(d, id) {
+        let key = json.as_str(d, json.key_at(d, id, i).unwrap()).unwrap_or(List.new())
+        if bytes.eq(key, sys.lit("__type")) { continue }
+        if !json.is_null(d, json.val_at(d, id, i).unwrap()) { n += 1 }
+    }
+    n
+}
+
+/// 415 when the request's body is said to be something other than `want` (`""`: anything;
+/// `"-"`: the operation takes no body, so one must not be described);
 /// 406 when its Accept admits neither `*/*` nor `give`.
 pub fn negotiate(p: client.Protocol, r: http.Request, want: str, give: str) -> Option[http.Response] {
-    if want.len() > 0 && r.body.len() > 0 {
+    if strings.starts_with(want, "-") && r.body.len() > 0 {
+        if http.find_s(r.headers, "content-type").is_some() {
+            return Some(message_error(p, 415, "UnsupportedMediaTypeException", String.from("unsupported Content-Type")))
+        }
+    } else if want.len() > 0 && r.body.len() > 0 {
         let got = media_type(http.find_s(r.headers, "content-type").unwrap_or(List.new()))
         if !bytes.eq(got, sys.lit(want)) {
             return Some(message_error(p, 415, "UnsupportedMediaTypeException", String.from("unsupported Content-Type")))

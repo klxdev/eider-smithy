@@ -51,6 +51,25 @@ fn prelude() -> List[str] {
         r#"        None => {}"#,
         r#"    }"#,
         r#"    String.from("")"#,
+        r#"}"#,
+        r#""#,
+        r#"// a refusal: its status and headers, and its body as JSON or its message by a pattern"#,
+        r#"fn t_refused(r: http.Response, status: i32, hs: List[(String, String)], body: Option[List[u8]], pattern: Option[String]) -> String {"#,
+        r#"    let first = t_response(r.copy(), status, hs, List.new(), body, true)"#,
+        r#"    if !first.is_empty() { return first }"#,
+        r#"    match pattern {"#,
+        r#"        Some(p) => {"#,
+        r#"            let d = match json.parse(r.body.copy()) { Ok(x) => x, Err(_) => return String.from("the body isn't JSON") }"#,
+        r#"            let m = match json.field(d, d.root, "message") { Some(n) => json.as_str(d, n).unwrap_or(List.new()), None => List.new() }"#,
+        r#"            let re = match regex.compile(p.copy()) { Ok(x) => x, Err(_) => return "the pattern doesn't compile: {p}" }"#,
+        r#"            if !re.is_match_bytes(m.copy()) {"#,
+        r#"                let got = String.from_bytes(m).unwrap_or(String.from("(bytes)"))"#,
+        r#"                return "message is {got}""#,
+        r#"            }"#,
+        r#"        }"#,
+        r#"        None => {}"#,
+        r#"    }"#,
+        r#"    String.from("")"#,
         r#"}"#
     ]
 }
@@ -218,6 +237,180 @@ fn response_case(g: gen.Gen, inout c: suite.Cases, i: usize, oid: String, case: 
     Ok("fn case_{i}() uses io {{\n    let resp = {call}\n    t_say({id}, t_response(resp, {code}, {hl}, {forbid}, {body}, {as_json}))\n}}")
 }
 
+// `$name:L` is the value itself, `$name:S` the value as a JSON string, `$$` a dollar
+fn expand(x: String, params: List[(String, String)]) -> String {
+    let b = x.bytes()
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < b.len() {
+        if b[i] != 36 {
+            out.push(b[i])
+            i += 1
+            continue
+        }
+        if i + 1 < b.len() && b[i + 1] == 36 {
+            out.push(36)
+            i += 2
+            continue
+        }
+        let mut hit = false
+        for (name, v) in params {
+            for form in ["L", "S"] {
+                let mut key = String.from("$")
+                key.append(name.copy())
+                key.push_str(":")
+                key.push_str(form)
+                let k = key.bytes()
+                if hit || !bytes.starts_with(bytes.slice(b, i, b.len()), k.copy()) { continue }
+                if is_s(form) { bytes.append(inout out, json.quote(v.bytes())) } else { bytes.append(inout out, v.bytes()) }
+                i += k.len()
+                hit = true
+            }
+        }
+        if !hit {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    String.from_bytes(out).unwrap_or(String.from(""))
+}
+
+fn is_s(form: str) -> bool { String.from(form) == String.from("S") }
+
+fn string_at(d: json.Doc, node: Option[u32]) -> Option[String] {
+    match node {
+        Some(n) => gen.str_node(d, n)
+        None => None
+    }
+}
+
+fn field(d: json.Doc, node: Option[u32], key: str) -> Option[u32] {
+    match node {
+        Some(n) => json.field(d, n, key)
+        None => None
+    }
+}
+
+// the values of `testParameters`, one set per variant (one empty set without them)
+fn variants(d: json.Doc, case: u32) -> List[List[(String, String)]] {
+    let mut out: List[List[(String, String)]] = List.new()
+    let ps = match json.field(d, case, "testParameters") {
+        Some(p) => p
+        None => {
+            out.push(List.new())
+            return out
+        }
+    }
+    if json.len(d, ps) == 0 {
+        out.push(List.new())
+        return out
+    }
+    for i in 0..json.len(d, json.val_at(d, ps, 0).unwrap()) {
+        let mut set: List[(String, String)] = List.new()
+        for k in 0..json.len(d, ps) {
+            let name = gen.str_node(d, json.key_at(d, ps, k).unwrap()).unwrap_or(String.from(""))
+            let v = gen.str_node(d, json.at(d, json.val_at(d, ps, k).unwrap(), i).unwrap()).unwrap_or(String.from(""))
+            set.push((name, v))
+        }
+        out.push(set)
+    }
+    out
+}
+
+fn malformed_case(g: gen.Gen, i: usize, case: u32, id: String, params: List[(String, String)]) -> String {
+    let d = g.m.doc
+    let req = json.field(d, case, "request")
+    let resp = json.field(d, case, "response")
+    let text = |node: Option[u32]| -> String { expand(string_at(d, node).unwrap_or(String.from("")), params.copy()) }
+    let method = suite.lit(text(field(d, req, "method")))
+    let mut target = text(field(d, req, "uri"))
+    match field(d, req, "queryParams") {
+        Some(qs) => {
+            for k in 0..json.len(d, qs) {
+                target.push_str(if k == 0 { "?" } else { "&" })
+                target.append(text(json.at(d, qs, k)))
+            }
+        }
+        None => {}
+    }
+    let tl = suite.lit(target)
+    let body = suite.lit(text(field(d, req, "body")))
+    let mut o = String.from("")
+    o.append("fn case_{i}() uses io {{\n")
+    o.append("    let mut r = http.request({method}, sys.lit({tl}))\n")
+    match field(d, req, "headers") {
+        Some(hs) => {
+            for k in 0..json.len(d, hs) {
+                let kl = suite.lit(text(json.key_at(d, hs, k)))
+                let vl = suite.lit(text(json.val_at(d, hs, k)))
+                o.append("    r.headers.push(http.Header(sys.lit({kl}), sys.lit({vl})))\n")
+            }
+        }
+        None => {}
+    }
+    o.append("    r.body = sys.lit({body})\n")
+    let code = match field(d, resp, "code") {
+        Some(n) => txt(json.num_text(d, n).unwrap_or(sys.lit("0")))
+        None => String.from("0")
+    }
+    let mut hs: List[String] = List.new()
+    match field(d, resp, "headers") {
+        Some(o2) => {
+            for k in 0..json.len(d, o2) {
+                let kl = suite.lit(text(json.key_at(d, o2, k)))
+                let vl = suite.lit(text(json.val_at(d, o2, k)))
+                hs.push("(String.from({kl}), String.from({vl}))")
+            }
+        }
+        None => {}
+    }
+    let hl = if hs.len() > 0 {
+        let h = suite.join(hs, ", ")
+        "List[{h}]"
+    } else {
+        String.from("List.new()")
+    }
+    let assertion = field(d, field(d, resp, "body"), "assertion")
+    let want = match field(d, assertion, "contents") {
+        Some(n) => {
+            let l = suite.lit(text(Some(n)))
+            "Some(sys.lit({l}))"
+        }
+        None => String.from("None")
+    }
+    let pattern = match field(d, assertion, "messageRegex") {
+        Some(n) => {
+            let l = suite.lit(text(Some(n)))
+            "Some(String.from({l}))"
+        }
+        None => String.from("None")
+    }
+    let il = suite.lit(id)
+    o.append("    t_say({il}, t_refused(t_run(r), {code}, {hl}, {want}, {pattern}))\n}}")
+    o
+}
+
+fn txt(b: List[u8]) -> String { String.from_bytes(b).unwrap_or(String.from("")) }
+
+// what `serve_` does before it calls the service
+fn run_fn(g: gen.Gen) -> String {
+    let p = g.opts.proto.copy()
+    let mut o = String.from("fn t_run(r: http.Request) -> http.Response {{\n")
+    o.push_str("    let (op, labels) = find(r.copy())\n")
+    let mut i = 0
+    for oid in g.ops {
+        let fname = gen.snake(gen.local(oid.copy()))
+        if gen.io_target(g, oid.copy(), "input").is_empty() {
+            o.append("    if op == {i} {{ return read_{fname}(r).unwrap_or(http.response(200)) }}\n")
+        } else {
+            o.append("    if op == {i} {{\n        match read_{fname}(r, labels) {{\n            Ok(_) => return http.response(200)\n            Err(x) => return x\n        }}\n    }}\n")
+        }
+        i += 1
+    }
+    o.append("    server.unknown_operation(client.{p})\n}}")
+    o
+}
+
 /// The test program: its text (a whole program) and the number of cases.
 pub type Program = { text: String, cases: usize, skipped: usize }
 
@@ -247,6 +440,19 @@ pub fn program(m: server.Module, protocol: String) -> Program {
         }
         op += 1
     }
+    let d = g.m.doc
+    for oid in g.ops {
+        for case in server_cases(g, oid.copy(), "smithy.test#httpMalformedRequestTests", protocol.copy()) {
+            let sets = variants(d, case)
+            for v in 0..sets.len() {
+                let mut id = suite.text_of(d, case, "id")
+                if sets.len() > 1 { id.append("[{v}]") }
+                fns.push(malformed_case(g, n, case, id, sets[v].copy()))
+                calls.push("    case_{n}()")
+                n += 1
+            }
+        }
+    }
     for (request, k, oid, case, error) in todo {
         let built = if request { request_case(g, inout c, n, k, oid, case) } else { response_case(g, inout c, n, oid, case, error) }
         match built {
@@ -267,7 +473,7 @@ pub fn program(m: server.Module, protocol: String) -> Program {
     let mut head: List[u8] = o.bytes()
     let at = bytes.find(head.copy(), sys.lit("import smithy.server\n"), 0).unwrap_or(0)
     let mut with: List[u8] = bytes.slice(head.copy(), 0, at)
-    bytes.append(inout with, sys.lit("import smithy.model\n"))
+    bytes.append(inout with, sys.lit("import std.regex\nimport smithy.model\n"))
     bytes.append(inout with, bytes.slice(head.copy(), at, head.len()))
     let mut text = String.from_bytes(with).unwrap_or(String.from(""))
     for line in prelude() {
@@ -283,6 +489,8 @@ pub fn program(m: server.Module, protocol: String) -> Program {
         text.append(f.copy())
         text.push_str("\n\n")
     }
+    text.append(run_fn(g))
+    text.push_str("\n\n")
     text.push_str(r"fn main() uses io {" "\n")
     for l in calls {
         text.append(l.copy())

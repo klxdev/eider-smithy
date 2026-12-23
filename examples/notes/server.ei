@@ -232,7 +232,7 @@ fn sd_Content(inout cx: server.Cx, d: json.Doc, id: u32, path: String) -> Conten
         }
         None => {}
     }
-    if set != 1 { server.bad(inout cx, "a union takes exactly one member") }
+    if set != 1 || server.set_members(d, id) != 1 { server.bad(inout cx, "a union takes exactly one member") }
     out
 }
 
@@ -428,15 +428,9 @@ fn dispatch[S: NotesService](s: S, r: http.Request) -> http.Response uses net, i
 }
 
 fn serve_get_note[S: NotesService](s: S, r: http.Request, labels: List[List[u8]]) -> http.Response uses net, io, clock, threads, fs {
-    match server.negotiate(client.RestJson1, r.copy(), "", "application/json") {
-        Some(x) => return x
-        None => {}
-    }
-    let mut cx = server.cx()
-    let input = in_get_note(inout cx, r, labels)
-    match server.rejected(client.RestJson1, cx) {
-        Some(x) => return x
-        None => {}
+    let input = match read_get_note(r, labels) {
+        Ok(x) => x
+        Err(x) => return x
     }
     match s.get_note(input) {
         Ok(out) => out_get_note(out)
@@ -445,6 +439,21 @@ fn serve_get_note[S: NotesService](s: S, r: http.Request, labels: List[List[u8]]
             GetNoteError_NoSuchNote(v) => err_NoSuchNote(v)
             GetNoteError_Internal(_) => server.internal(client.RestJson1)
         }
+    }
+}
+
+/// The request as the operation's input, or the response that refuses it.
+fn read_get_note(r0: http.Request, labels: List[List[u8]]) -> Result[GetNoteInput, http.Response] {
+    let r = r0.copy()
+    match server.negotiate(client.RestJson1, r.copy(), "-", "application/json") {
+        Some(x) => return Err(x)
+        None => {}
+    }
+    let mut cx = server.cx()
+    let input = in_get_note(inout cx, r, labels)
+    match server.rejected(client.RestJson1, cx) {
+        Some(x) => Err(x)
+        None => Ok(input)
     }
 }
 
@@ -470,15 +479,9 @@ fn out_get_note(out: GetNoteOutput) -> http.Response {
 }
 
 fn serve_list_notes[S: NotesService](s: S, r: http.Request, labels: List[List[u8]]) -> http.Response uses net, io, clock, threads, fs {
-    match server.negotiate(client.RestJson1, r.copy(), "", "application/json") {
-        Some(x) => return x
-        None => {}
-    }
-    let mut cx = server.cx()
-    let input = in_list_notes(inout cx, r, labels)
-    match server.rejected(client.RestJson1, cx) {
-        Some(x) => return x
-        None => {}
+    let input = match read_list_notes(r, labels) {
+        Ok(x) => x
+        Err(x) => return x
     }
     match s.list_notes(input) {
         Ok(out) => out_list_notes(out)
@@ -486,6 +489,21 @@ fn serve_list_notes[S: NotesService](s: S, r: http.Request, labels: List[List[u8
             ListNotesError_Forbidden(v) => err_Forbidden(v)
             ListNotesError_Internal(_) => server.internal(client.RestJson1)
         }
+    }
+}
+
+/// The request as the operation's input, or the response that refuses it.
+fn read_list_notes(r0: http.Request, labels: List[List[u8]]) -> Result[ListNotesInput, http.Response] {
+    let r = r0.copy()
+    match server.negotiate(client.RestJson1, r.copy(), "-", "application/json") {
+        Some(x) => return Err(x)
+        None => {}
+    }
+    let mut cx = server.cx()
+    let input = in_list_notes(inout cx, r, labels)
+    match server.rejected(client.RestJson1, cx) {
+        Some(x) => Err(x)
+        None => Ok(input)
     }
 }
 
@@ -522,15 +540,9 @@ fn out_list_notes(out: ListNotesOutput) -> http.Response {
 }
 
 fn serve_put_note[S: NotesService](s: S, r: http.Request, labels: List[List[u8]]) -> http.Response uses net, io, clock, threads, fs {
-    match server.negotiate(client.RestJson1, r.copy(), "application/json", "application/json") {
-        Some(x) => return x
-        None => {}
-    }
-    let mut cx = server.cx()
-    let input = in_put_note(inout cx, r, labels)
-    match server.rejected(client.RestJson1, cx) {
-        Some(x) => return x
-        None => {}
+    let input = match read_put_note(r, labels) {
+        Ok(x) => x
+        Err(x) => return x
     }
     match s.put_note(input) {
         Ok(out) => out_put_note(out)
@@ -538,6 +550,21 @@ fn serve_put_note[S: NotesService](s: S, r: http.Request, labels: List[List[u8]]
             PutNoteError_Forbidden(v) => err_Forbidden(v)
             PutNoteError_Internal(_) => server.internal(client.RestJson1)
         }
+    }
+}
+
+/// The request as the operation's input, or the response that refuses it.
+fn read_put_note(r0: http.Request, labels: List[List[u8]]) -> Result[PutNoteInput, http.Response] {
+    let r = r0.copy()
+    match server.negotiate(client.RestJson1, r.copy(), "application/json", "application/json") {
+        Some(x) => return Err(x)
+        None => {}
+    }
+    let mut cx = server.cx()
+    let input = in_put_note(inout cx, r, labels)
+    match server.rejected(client.RestJson1, cx) {
+        Some(x) => Err(x)
+        None => Ok(input)
     }
 }
 
