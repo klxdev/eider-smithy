@@ -2605,6 +2605,7 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
                 }
             }
         }
+        emit_operation_params(g, inout o, tr.copy(), inp.copy())
         ws(inout o, "    let resp = {g.opts.invoke}?")
         if out.is_empty() {
             w(inout o, "    let _unused = resp.status")
@@ -2659,6 +2660,134 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
         blank(inout o)
         emit_pages(g, inout o, oid.copy(), fname, inp, out)
     }
+}
+
+/// `smithy.rules#operationContextParams`: endpoint parameters read out of the input by a
+/// JMESPath expression. The forms handled are the ones models use: member paths, `[*]`
+/// projections, `keys(map)` and a final `[a, b][]` list of paths.
+fn emit_operation_params(g: Gen, inout o: String, tr: List[model.Trait], inp: String) {
+    if inp.is_empty() { return }
+    let d = g.m.doc
+    let ps = match model.trait_of(tr, "smithy.rules#operationContextParams") {
+        Some(v) => v
+        None => return
+    }
+    for i in 0..json.len(d, ps) {
+        let name = txt(json.as_str(d, json.key_at(d, ps, i).unwrap()).unwrap())
+        let path = field_str(d, json.val_at(d, ps, i).unwrap(), "path").unwrap_or(String.from(""))
+        let pn = ei_str(name.copy())
+        let keys = bytes.starts_with(path.bytes(), sys.lit("keys("))
+        let list = keys || bytes.find(path.bytes(), sys.lit("["), 0).is_some()
+        let var = "cp_{snake(name)}"
+        let body = if keys {
+            keys_param(g, inp.copy(), txt(bytes.slice(path.bytes(), 5, path.bytes().len() - 1)), var.copy())
+        } else {
+            let found = if list {
+                "{var}.push(endpoints.Str($v.copy()))"
+            } else {
+                "req.param({pn}, endpoints.Str($v.copy()))"
+            }
+            walk_param(g, inp.copy(), s("input"), split_path(path.bytes(), 46), 0, found, 1)
+        }
+        match body {
+            Some(code) => {
+                if list { ws(inout o, "    let mut {var}: List[endpoints.Value] = List.new()") }
+                o.append(code)
+                if list { ws(inout o, "    req.param({pn}, endpoints.Arr({var}))") }
+            }
+            // a form this generator doesn't read: the rules run without the parameter
+            None => ws(inout o, "    // endpoint parameter {name} is not filled in: unsupported path")
+        }
+    }
+}
+
+/// `x` split at `sep` where it isn't inside brackets; the parts are trimmed of spaces.
+fn split_path(x: List[u8], sep: u8) -> List[String] {
+    let mut out: List[String] = List.new()
+    let mut cur: List[u8] = List.new()
+    let mut depth: i32 = 0
+    for c in x {
+        if c == 91 { depth += 1 }
+        if c == 93 { depth -= 1 }
+        if c == sep && depth == 0 {
+            out.push(txt(cur))
+            cur = List.new()
+        } else if c != 32 {
+            cur.push(c)
+        }
+    }
+    out.push(txt(cur))
+    out
+}
+
+fn keys_param(g: Gen, sid: String, member: String, var: String) -> Option[String] {
+    let mem = find_member(members(g, sid.copy()), member.copy())?
+    if !is(kind(g, mem.target.copy()), "map") { return None }
+    let f = snake(member)
+    let mut o = String.from("")
+    if field_mode(g, sid, mem) == OPT {
+        ws(inout o, "    match input.{f} {{")
+        ws(inout o, "        Some(m) => for (k, _) in m.entries() {{ {var}.push(endpoints.Str(k.copy())) }}")
+        w(inout o, r#"        None => {}"#)
+        w(inout o, r#"    }"#)
+    } else {
+        ws(inout o, "    for (k, _) in input.{f}.entries() {{ {var}.push(endpoints.Str(k.copy())) }}")
+    }
+    Some(o)
+}
+
+/// The code that follows `segs` from `expr` (of shape `sid`); at the end of the path, `found`
+/// with `$v` replaced by the expression reached. Absent members are skipped.
+fn walk_param(g: Gen, sid: String, expr: String, segs: List[String], i: usize, found: String, depth: i32) -> Option[String] {
+    let ind = pad(depth)
+    let mut o = String.from("")
+    if i == segs.len() {
+        if !is_str_enum(kind(g, sid)) { return None }
+        let at = bytes.find(found.bytes(), sys.lit("$v"), 0)?
+        let mut line = bytes.slice(found.bytes(), 0, at)
+        bytes.append(inout line, expr.bytes())
+        bytes.append(inout line, bytes.slice(found.bytes(), at + 2, found.bytes().len()))
+        ws(inout o, "{ind}{txt(line)}")
+        return Some(o)
+    }
+    let mut seg = segs[i].bytes().copy()
+    if seg.len() > 0 && seg[0] == 91 {
+        // `[a.b, c.d][]`: each path in turn
+        if bytes.ends_with(seg, sys.lit("[]")) { seg = bytes.slice(seg, 0, seg.len() - 2) }
+        for alt in split_path(bytes.slice(seg, 1, seg.len() - 1), 44) {
+            o.append(walk_param(g, sid.copy(), expr.copy(), split_path(alt.bytes(), 46), 0, found.copy(), depth)?)
+        }
+        return Some(o)
+    }
+    let star = bytes.ends_with(seg, sys.lit("[*]"))
+    if star { seg = bytes.slice(seg, 0, seg.len() - 3) }
+    let name = txt(seg)
+    let mem = find_member(members(g, sid.copy()), name.copy())?
+    let mut next = "{expr}.{snake(name)}"
+    let opt = field_mode(g, sid, mem.copy()) == OPT
+    let inner = if opt { depth + 2 } else { depth }
+    let v = "v{depth}_{i as i64}"
+    if opt {
+        ws(inout o, "{ind}match {next} {{")
+        ws(inout o, "{ind}    Some({v}) => {{")
+        next = v.copy()
+    }
+    if star {
+        if !is(kind(g, mem.target.copy()), "list") { return None }
+        let each = "e{depth}_{i as i64}"
+        let lead = pad(inner)
+        ws(inout o, "{lead}for {each} in {next} {{")
+        o.append(walk_param(g, list_target(g, mem.target.copy()), each, segs, i + 1, found, inner + 1)?)
+        ws(inout o, "{lead}}}")
+    } else {
+        o.append(walk_param(g, mem.target.copy(), next, segs, i + 1, found, inner)?)
+    }
+    if opt {
+        ws(inout o, "{ind}    }}")
+        ws(inout o, "{ind}    None => {{}}")
+        ws(inout o, "{ind}}}")
+    }
+    Some(o)
 }
 
 fn token_of(g: Gen, node: Option[u32], key: str) -> Option[String] {
