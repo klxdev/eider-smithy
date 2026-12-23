@@ -15,7 +15,8 @@ import smithy_gen.gen
 /// The api-models-aws commit eider-aws's modules are generated from (named in their header).
 pub const MODELS_PIN: str = "fb6d69ae26df239994b063525a94519af8ef1392"
 
-/// The services eider-aws ships: (model directory, modname name).
+/// The services whose modname isn't the one `modname_of` derives, and the first ones eider-aws
+/// shipped (scripts/gen-check.sh): (model directory, modname name).
 pub fn services() -> List[(String, String)] {
     let mut out: List[(String, String)] = List.new()
     for (d, m) in [("sts", "sts"), ("dynamodb", "dynamodb"), ("sqs", "sqs"), ("sns", "sns"), ("s3", "s3"),
@@ -24,6 +25,18 @@ pub fn services() -> List[(String, String)] {
         out.push((String.from(d), String.from(m)))
     }
     out
+}
+
+/// The modname of a service that `services` doesn't name: its model directory without dashes.
+pub fn modname_of(dir: String) -> String {
+    for (d, m) in services() {
+        if d == dir.copy() { return m }
+    }
+    let mut out: List[u8] = List.new()
+    for c in dir.bytes() {
+        if c != 45 { out.push(c) }
+    }
+    String.from_bytes(out).unwrap_or(dir)
 }
 
 /// The smithy commit whose protocol test models eider-aws's tests/protocol clients and test

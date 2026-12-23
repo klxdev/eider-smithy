@@ -5,6 +5,10 @@ with (`eider` in eider.toml), the PATCH its own.
 
 ## Unreleased (0.10.1)
 
+- `smithy-gen aws` with no service named generates every model in the api-models-aws checkout;
+  a module is named after its model directory without dashes. All 459 generate.
+- Shapes named like the toolchain's own types (`Task`, `Hash`, ...) get `Shape` appended, and
+  members named `module`, `null` or `comptime` get `_`: 9 services didn't type-check before.
 - Generated servers and clients follow the model's authentication traits (`@auth`,
   `@optionalAuth`, `@httpBearerAuth`, `@httpApiKeyAuth`, `@httpBasicAuth`, `aws.auth#sigv4`).
   New runtime modules `smithy.authn` and `smithy.sigv4`; the package now depends on `crypto`;

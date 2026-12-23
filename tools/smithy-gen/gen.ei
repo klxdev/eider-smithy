@@ -131,7 +131,8 @@ fn is_keyword(x: String) -> bool {
     for k in ["fn", "let", "mut", "if", "else", "match", "for", "in", "while", "return", "break", "continue",
               "true", "false", "type", "pub", "import", "impl", "trait", "const", "as", "uses", "inout", "self",
               "loop", "where", "enum", "struct", "use", "mod", "spawn", "defer", "static", "extern", "export",
-              "test", "unsafe", "async", "await", "yield", "move", "ref", "dyn", "box", "do", "try", "catch"] {
+              "test", "unsafe", "async", "await", "yield", "move", "ref", "dyn", "box", "do", "try", "catch",
+              "module", "null", "comptime"] {
         if is(x, k) { return true }
     }
     false
@@ -139,7 +140,9 @@ fn is_keyword(x: String) -> bool {
 
 fn is_reserved_type(x: String) -> bool {
     for k in ["String", "List", "Map", "Option", "Result", "Some", "None", "Ok", "Err", "Client", "Error",
-              "Request", "Response", "Doc", "Writer", "Timestamp", "Duration", "Set", "Value", "Header"] {
+              "Request", "Response", "Doc", "Writer", "Timestamp", "Duration", "Set", "Value", "Header",
+              // names the toolchain's prelude takes
+              "Task", "Hash", "Eq", "Ord", "Copy", "Drop", "Iter", "Box", "Default", "From", "Show", "Mutex", "Self"] {
         if is(x, k) { return true }
     }
     false

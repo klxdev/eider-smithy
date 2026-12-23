@@ -1,8 +1,8 @@
 // smithy-gen: Eider client modules from Smithy models.
 //
 //   smithy-gen aws <api-models-aws checkout> [-o dir] [service ...]
-//       one modname per service (default: the 11 eider-aws ships), written to dir/<modname>.ei
-//       (dir defaults to .); prints `<modname>: <n> operations, <n> lines` for each
+//       one modname per service (default: every model in the checkout), written to
+//       dir/<modname>.ei (dir defaults to .); prints `<modname>: <n> operations, <n> lines` for each
 //   smithy-gen aws-protocol-tests <smithy checkout | protocol tests' JSON AST> [-o dir]
 //       [--tests dir] [module ...]
 //       eider-aws's tests/protocol clients (json10, json11, query, restjson, restxml) for
@@ -182,20 +182,18 @@ fn cmd_aws(args: List[List[u8]]) uses io, fs {
         }
     }
     if root.len() == 0 { die(s("aws needs the api-models-aws checkout; try --help"), 2) }
-    let known = aws.services()
+    // no services named: every model of the checkout
     if wanted.len() == 0 {
-        for (d, _) in known { wanted.push(d.bytes()) }
+        match fs.list(join(root.copy(), s("models"))) {
+            Ok(v) => { wanted = fs.sort(v) }
+            Err(e) => {
+                die_s(e)
+                return
+            }
+        }
     }
     for d in wanted {
-        let mut modname = String.from("")
-        for (kd, km) in known {
-            if bytes.eq(kd.bytes(), d.copy()) { modname = km.copy() }
-        }
-        if modname.is_empty() {
-            let mut m = s("unknown service ")
-            bytes.append(inout m, d.copy())
-            die(m, 2)
-        }
+        let modname = aws.modname_of(txt(d.copy()))
         let svc_dir = join(join(join(root.copy(), s("models")), d.copy()), s("service"))
         let versions = match fs.list(svc_dir.copy()) {
             Ok(v) => fs.sort(v)

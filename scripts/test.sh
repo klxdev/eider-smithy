@@ -33,7 +33,8 @@ fi
 t=tools/smithy-gen/tests
 for c in "weather:smithy:--module weather" "weather:json:--module weather" \
          "echo:smithy:--module echo --service example.echo#EchoB --header $t/echo.header" \
-         "echo:json:--module echo --service example.echo#EchoB --header $t/echo.header"; do
+         "echo:json:--module echo --service example.echo#EchoB --header $t/echo.header" \
+         "names:smithy:--module names"; do
   [ -x "$gen" ] || break
   name=${c%%:*}; rest=${c#*:}; ext=${rest%%:*}; opts=${rest#*:}
   # shellcheck disable=SC2086
