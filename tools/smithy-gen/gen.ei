@@ -2756,7 +2756,8 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
                 w(inout o, r#"    }"#)
             }
         }
-        ws(inout o, "    let resp = {g.opts.invoke}?")
+        let invoke = if discovers(g, tr.copy()) { s("runtime.invoke_discovered(c.cfg, c.svc, req)") } else { g.opts.invoke.copy() }
+        ws(inout o, "    let resp = {invoke}?")
         if out.is_empty() {
             w(inout o, "    let _unused = resp.status")
             w(inout o, "    Ok(())")
@@ -2815,6 +2816,19 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
         w(inout o, r#"}"#)
         blank(inout o)
         emit_pages(g, inout o, oid.copy(), fname, inp, out)
+    }
+}
+
+/// Whether an AWS client asks the service (`DescribeEndpoints`) where to send the operation: when the
+/// model requires it (Timestream), not when it only allows it (DynamoDB).
+fn discovers(g: Gen, tr: List[model.Trait]) -> bool {
+    if !g.opts.aws_traits { return false }
+    match model.trait_of(tr, "aws.api#clientDiscoveredEndpoint") {
+        Some(v) => match json.field(g.m.doc, v, "required") {
+            Some(x) => truthy(g.m.doc, x)
+            None => false
+        }
+        None => false
     }
 }
 
