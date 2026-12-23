@@ -8,7 +8,7 @@ use aws.protocols#restJson1
 @restJson1
 service Names {
     version: "2026-12-23"
-    operations: [GetTask]
+    operations: [GetTask, ListTasks]
 }
 
 @http(method: "POST", uri: "/task")
@@ -35,3 +35,20 @@ structure Hash {
 structure Default {
     null: String
 }
+
+/// `maxResults` isn't sent while it is 0, which its @range refuses.
+@readonly
+@http(method: "GET", uri: "/tasks")
+operation ListTasks {
+    input: ListTasksRequest
+    output := {}
+}
+
+structure ListTasksRequest {
+    @httpQuery("maxResults")
+    maxResults: MaxResults = 0
+}
+
+@range(min: 1, max: 200)
+@default(0)
+integer MaxResults

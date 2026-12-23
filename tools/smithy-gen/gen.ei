@@ -2107,7 +2107,20 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
                     w(inout o, r#"    }"#)
                 } else {
                     let tx = text_of(g, fld.copy(), t.copy(), tr.copy(), "date-time")
-                    ws(inout o, "    req.query.push(codec.query_pair(String.from({qn}), {tx}))")
+                    let push = "req.query.push(codec.query_pair(String.from({qn}), {tx}))"
+                    let k = kind(g, t.copy())
+                    // an optional number at its default isn't sent: the service fills it in, and
+                    // refuses a default outside its own @range (Data Exchange's MaxResults, 0)
+                    let unset = if (is_int(k.copy()) || is(k, "long")) && !has(tr.copy(), "smithy.api#required") {
+                        default_of(g, inp.copy(), mem.copy())
+                    } else { None }
+                    match unset {
+                        Some(n) => {
+                            let d = default_expr(g, t.copy(), n)
+                            ws(inout o, "    if {fld} != {d} {{ {push} }}")
+                        }
+                        None => ws(inout o, "    {push}")
+                    }
                 }
                 continue
             }

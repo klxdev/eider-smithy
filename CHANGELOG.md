@@ -10,6 +10,8 @@ with (`eider` in eider.toml), the PATCH its own.
   a module is named after its model directory without dashes. All 459 generate.
 - Shapes named like the toolchain's own types (`Task`, `Hash`, ...) get `Shape` appended, and
   members named `module`, `null` or `comptime` get `_`: 9 services didn't type-check before.
+- An optional number in the query isn't sent while it has its default: Data Exchange's lists
+  failed with `maxResults=0`.
 - Generated servers and clients follow the model's authentication traits (`@auth`,
   `@optionalAuth`, `@httpBearerAuth`, `@httpApiKeyAuth`, `@httpBasicAuth`, `aws.auth#sigv4`).
   New runtime modules `smithy.authn` and `smithy.sigv4`; the package now depends on `crypto`;
