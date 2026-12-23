@@ -28,23 +28,23 @@ pub type GetCityInput = { city_id: String, units: Option[String], at: Option[tim
 pub type Coordinates = { lat: f64, lon: f64 }
 
 /// A node in a tree of cities.
-pub type CityNode = { name: Option[String], parent: List[CityNode], children: List[CityNode] }
+pub type CityNode = { name: Option[String], parent: List[CityNode], children: Option[List[CityNode]] }
 
-pub type GetCityOutput = { name: String, coordinates: Option[Coordinates], updated: Option[time.Timestamp], meta: Map[String, String], status: Option[i32], parent: Option[CityNode] }
+pub type GetCityOutput = { name: String, coordinates: Option[Coordinates], updated: Option[time.Timestamp], meta: Option[Map[String, String]], status: Option[i32], parent: Option[CityNode] }
 
 pub type Empty = { unused_: bool }
 
 pub type Reading = | Reading_celsius(v: f64) | Reading_text(v: String) | Reading_none | Reading_nested(v: List[Reading]) | Reading_Unknown(name: String)
 
-pub type GetSummaryInput = { city_ids: List[String], reading: Option[Reading], count: i64, ratio: Option[f64], enabled: Option[bool], attrs: Option[String], since: Option[time.Timestamp] }
+pub type GetSummaryInput = { city_ids: Option[List[String]], reading: Option[Reading], count: i64, ratio: Option[f64], enabled: Option[bool], attrs: Option[String], since: Option[time.Timestamp] }
 
-pub type GetSummaryOutput = { summary: Option[String], readings: Map[String, Reading] }
+pub type GetSummaryOutput = { summary: Option[String], readings: Option[Map[String, Reading]] }
 
-pub type ListCitiesInput = { next_token: Option[String], page_size: Option[i32], tags: List[String] }
+pub type ListCitiesInput = { next_token: Option[String], page_size: Option[i32], tags: Option[List[String]] }
 
 pub type CitySummary = { city_id: String, units: Option[String] }
 
-pub type ListCitiesOutput = { next_token: Option[String], items: List[CitySummary] }
+pub type ListCitiesOutput = { next_token: Option[String], items: Option[List[CitySummary]] }
 
 pub type Report = { text: String, reading: Option[Reading], data: Option[List[u8]] }
 
@@ -63,14 +63,14 @@ pub fn new_coordinates(lat: f64, lon: f64) -> Coordinates { Coordinates(lat, lon
 fn zero_Coordinates() -> Coordinates { Coordinates(0.0, 0.0) }
 
 /// A CityNode with its required members, the others unset.
-pub fn new_city_node() -> CityNode { CityNode(None, List.new(), List.new()) }
+pub fn new_city_node() -> CityNode { CityNode(None, List.new(), None) }
 
-fn zero_CityNode() -> CityNode { CityNode(None, List.new(), List.new()) }
+fn zero_CityNode() -> CityNode { CityNode(None, List.new(), None) }
 
 /// A GetCityOutput with its required members, the others unset.
-pub fn new_get_city_output(name: String) -> GetCityOutput { GetCityOutput(name, None, None, Map.deterministic(), None, None) }
+pub fn new_get_city_output(name: String) -> GetCityOutput { GetCityOutput(name, None, None, None, None, None) }
 
-fn zero_GetCityOutput() -> GetCityOutput { GetCityOutput(String.from(""), None, None, Map.deterministic(), None, None) }
+fn zero_GetCityOutput() -> GetCityOutput { GetCityOutput(String.from(""), None, None, None, None, None) }
 
 /// A Empty with its required members, the others unset.
 pub fn new_empty() -> Empty { Empty(false) }
@@ -78,19 +78,19 @@ pub fn new_empty() -> Empty { Empty(false) }
 fn zero_Empty() -> Empty { Empty(false) }
 
 /// A GetSummaryInput with its required members, the others unset.
-pub fn new_get_summary_input(count: i64) -> GetSummaryInput { GetSummaryInput(List.new(), None, count, None, None, None, None) }
+pub fn new_get_summary_input(count: i64) -> GetSummaryInput { GetSummaryInput(None, None, count, None, None, None, None) }
 
-fn zero_GetSummaryInput() -> GetSummaryInput { GetSummaryInput(List.new(), None, 0, None, None, None, None) }
+fn zero_GetSummaryInput() -> GetSummaryInput { GetSummaryInput(None, None, 0, None, None, None, None) }
 
 /// A GetSummaryOutput with its required members, the others unset.
-pub fn new_get_summary_output() -> GetSummaryOutput { GetSummaryOutput(None, Map.deterministic()) }
+pub fn new_get_summary_output() -> GetSummaryOutput { GetSummaryOutput(None, None) }
 
-fn zero_GetSummaryOutput() -> GetSummaryOutput { GetSummaryOutput(None, Map.deterministic()) }
+fn zero_GetSummaryOutput() -> GetSummaryOutput { GetSummaryOutput(None, None) }
 
 /// A ListCitiesInput with its required members, the others unset.
-pub fn new_list_cities_input() -> ListCitiesInput { ListCitiesInput(None, None, List.new()) }
+pub fn new_list_cities_input() -> ListCitiesInput { ListCitiesInput(None, None, None) }
 
-fn zero_ListCitiesInput() -> ListCitiesInput { ListCitiesInput(None, None, List.new()) }
+fn zero_ListCitiesInput() -> ListCitiesInput { ListCitiesInput(None, None, None) }
 
 /// A CitySummary with its required members, the others unset.
 pub fn new_city_summary(city_id: String) -> CitySummary { CitySummary(city_id, None) }
@@ -98,9 +98,9 @@ pub fn new_city_summary(city_id: String) -> CitySummary { CitySummary(city_id, N
 fn zero_CitySummary() -> CitySummary { CitySummary(String.from(""), None) }
 
 /// A ListCitiesOutput with its required members, the others unset.
-pub fn new_list_cities_output() -> ListCitiesOutput { ListCitiesOutput(None, List.new()) }
+pub fn new_list_cities_output() -> ListCitiesOutput { ListCitiesOutput(None, None) }
 
-fn zero_ListCitiesOutput() -> ListCitiesOutput { ListCitiesOutput(None, List.new()) }
+fn zero_ListCitiesOutput() -> ListCitiesOutput { ListCitiesOutput(None, None) }
 
 /// A Report with its required members, the others unset.
 pub fn new_report(text: String) -> Report { Report(text, None, None) }
@@ -154,7 +154,7 @@ fn jd_CityNode(d: json.Doc, id: u32) -> CityNode {
     CityNode(
         match codec.member(d, id, "name") { Some(n) => Some(codec.j_string(d, n)), None => None },
         match codec.member(d, id, "parent") { Some(n) => List[jd_CityNode(d, n)], None => List.new() },
-        match codec.member(d, id, "children") { Some(n) => jd_CCityNodes(d, n), None => List.new() }
+        match codec.member(d, id, "children") { Some(n) => Some(jd_CCityNodes(d, n)), None => None }
     )
 }
 
@@ -163,7 +163,7 @@ fn jd_GetCityOutput(d: json.Doc, id: u32) -> GetCityOutput {
         match codec.member(d, id, "name") { Some(n) => codec.j_string(d, n), None => String.from("") },
         match codec.member(d, id, "coordinates") { Some(n) => Some(jd_Coordinates(d, n)), None => None },
         match codec.member(d, id, "updated") { Some(n) => Some(codec.j_ts(d, n)), None => None },
-        match codec.member(d, id, "meta") { Some(n) => jd_CStringMap(d, n), None => Map.deterministic() },
+        match codec.member(d, id, "meta") { Some(n) => Some(jd_CStringMap(d, n)), None => None },
         match codec.member(d, id, "status") { Some(n) => Some(codec.j_i32(d, n)), None => None },
         match codec.member(d, id, "parent") { Some(n) => Some(jd_CityNode(d, n)), None => None }
     )
@@ -243,9 +243,12 @@ fn jd_Reading(d: json.Doc, id: u32) -> Reading {
 
 fn js_GetSummaryInput(inout w: json.Writer, v: GetSummaryInput) {
     w.begin_object()
-    if v.city_ids.len() > 0 {
-        w.key(sys.lit("city_ids"))
-        js_CStringList(inout w, v.city_ids)
+    match v.city_ids {
+        Some(x) => {
+            w.key(sys.lit("city_ids"))
+            js_CStringList(inout w, x)
+        }
+        None => {}
     }
     match v.reading {
         Some(x) => {
@@ -302,7 +305,7 @@ fn jd_CReadingMap(d: json.Doc, id: u32) -> Map[String, Reading] {
 fn jd_GetSummaryOutput(d: json.Doc, id: u32) -> GetSummaryOutput {
     GetSummaryOutput(
         match codec.member(d, id, "summary") { Some(n) => Some(codec.j_string(d, n)), None => None },
-        match codec.member(d, id, "readings") { Some(n) => jd_CReadingMap(d, n), None => Map.deterministic() }
+        match codec.member(d, id, "readings") { Some(n) => Some(jd_CReadingMap(d, n)), None => None }
     )
 }
 
@@ -330,7 +333,7 @@ fn jd_CCitySummaries(d: json.Doc, id: u32) -> List[CitySummary] {
 fn jd_ListCitiesOutput(d: json.Doc, id: u32) -> ListCitiesOutput {
     ListCitiesOutput(
         match codec.member(d, id, "nextToken") { Some(n) => Some(codec.j_string(d, n)), None => None },
-        match codec.member(d, id, "items") { Some(n) => jd_CCitySummaries(d, n), None => List.new() }
+        match codec.member(d, id, "items") { Some(n) => Some(jd_CCitySummaries(d, n)), None => None }
     )
 }
 
@@ -399,12 +402,14 @@ pub fn get_city(c: Client, input: GetCityInput) -> Result[GetCityOutput, client.
         Some(h) => { out.updated = Some(codec.parse_ts(h).unwrap_or(time.unix(0))) }
         None => {}
     }
+    let mut prefixed_meta: Map[String, String] = Map.deterministic()
     for h in resp.headers {
         let ln = codec.lower(h.name.copy())
         if bytes.starts_with(ln, sys.lit("x-meta-")) {
-            out.meta.insert(String.from_bytes(bytes.slice(ln, 7, ln.len())).unwrap_or(String.from("")), String.from_bytes(h.value.copy()).unwrap_or(String.from("")))
+            prefixed_meta.insert(String.from_bytes(bytes.slice(ln, 7, ln.len())).unwrap_or(String.from("")), String.from_bytes(h.value.copy()).unwrap_or(String.from("")))
         }
     }
+    if prefixed_meta.len() > 0 { out.meta = Some(prefixed_meta) }
     out.status = Some(resp.status)
     Ok(out)
 }
@@ -443,8 +448,13 @@ pub fn list_cities(c: Client, input: ListCitiesInput) -> Result[ListCitiesOutput
         Some(x) => req.query.push(codec.query_pair(String.from("pageSize"), codec.int_text(x as i64)))
         None => {}
     }
-    for x in input.tags {
+    match input.tags {
+        Some(cv) => {
+    for x in cv {
         req.query.push(codec.query_pair(String.from("tag"), x.copy()))
+    }
+        }
+        None => {}
     }
     let resp = runtime.invoke(c.cfg, c.svc, req)?
     let d = match codec.j_parse(resp.body.copy()) {
@@ -465,7 +475,7 @@ pub fn list_cities_pages(c: Client, input: ListCitiesInput, max_pages: usize) ->
         pages.push(page)
         match token {
             Some(t) => {
-                if t.is_empty() { break }
+                if t.len() == 0 { break }
                 match next.next_token {
                     Some(prev) => { if prev == t { break } }
                     None => {}

@@ -53,7 +53,7 @@ impl server.NotesService for Store {
                     let wanted = match input.tag.copy() {
                         Some(t) => {
                             let mut hit = false
-                            for x in n.tags {
+                            for x in n.tags.unwrap_or(List.new()) {
                                 if x.copy() == t { hit = true }
                             }
                             hit

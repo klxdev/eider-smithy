@@ -39,11 +39,30 @@ fn raw(port: i32, method: str, target: str, ct: str, body: str) uses io, net, cl
     }
 }
 
+// a server that lets in only callers with a key, and reads nothing from the others
+fn guarded() uses net, io, clock, threads, fs {
+    let h = server.guarded(store.new(), |op: str, r: http.Request| -> Option[http.Response] {
+        if !bytes.eq(http.find_s(r.headers, "x-key").unwrap_or(List.new()), sys.lit("let-me-in")) {
+            return Some(server.refuse(401, "UnrecognizedClientException", "no valid key"))
+        }
+        if op == "PutNote" { return Some(server.err_Forbidden(server.Forbidden(Some(s("this key only reads"))))) }
+        None
+    })
+    for (method, target, key) in [("GET", "/notes", ""), ("GET", "/notes", "let-me-in"), ("PUT", "/notes/a1", "let-me-in"), ("GET", "/nothing", "")] {
+        let mut req = http.request(method, sys.lit(target))
+        if key.len() > 0 { req.headers.push(http.Header(sys.lit("X-Key"), sys.lit(key))) }
+        req.body = sys.lit("not even JSON")
+        let r = h(req)
+        let text = String.from_bytes(r.body.copy()).unwrap()
+        io.outln("guarded {method} {target}: {r.status} {text}".bytes())
+    }
+}
+
 fn calls(port: i32) uses net, io, clock, threads, fs {
     let c = client.new("http://127.0.0.1:{port}").unwrap()
     let mut put = client.new_put_note_input(s("a1"), s("first"))
     put.stars = Some(4)
-    put.tags = List[s("work"), s("to-do")]
+    put.tags = Some(List[s("work"), s("to-do")])
     put.content = Some(client.Content_text(s("hello")))
     put.author = Some(s("sam"))
     for _ in 0..2 {
@@ -68,7 +87,7 @@ fn calls(port: i32) uses net, io, clock, threads, fs {
                 }
                 None => s("none")
             }
-            say("get", "{n.title} stars={n.stars.unwrap_or(0)} tags={n.tags.len()} content={text}")
+            say("get", "{n.title} stars={n.stars.unwrap_or(0)} tags={n.tags.unwrap_or(List.new()).len()} content={text}")
         }
         Err(e) => say("get", smithy.error_text(e))
     }
@@ -113,4 +132,5 @@ fn main() uses io, net, clock, threads, fs {
     calls(srv.port())
     tok.cancel()
     let _stats = th.join()
+    guarded()
 }

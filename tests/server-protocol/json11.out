@@ -6,9 +6,9 @@ ok   json_1_1_service_supports_empty_payload_for_no_input_shape
 ok   json_1_1_service_responds_with_no_payload
 ok   AwsJson11EndpointTrait
 ok   AwsJson11EndpointTraitWithHostLabel
-FAIL AwsJson11InvalidGreetingError: body is {"__type":"aws.protocoltests.json#InvalidGreeting","Message":"Hi"}
-FAIL AwsJson11ComplexError: body is {"__type":"aws.protocoltests.json#ComplexError","TopLevel":"Top level","Nested":{"Foo":"bar"}}
-FAIL AwsJson11EmptyComplexError: body is {"__type":"aws.protocoltests.json#ComplexError"}
+ok   AwsJson11InvalidGreetingError
+ok   AwsJson11ComplexError
+ok   AwsJson11EmptyComplexError
 ok   AwsJson11Enums
 ok   AwsJson11Enums
 ok   AwsJson11IntEnums
@@ -83,7 +83,7 @@ ok   parses_map_of_structure_shapes
 ok   parses_map_of_recursive_structure_shapes
 FAIL parses_the_request_id_from_the_response: header X-Amzn-Requestid differs
 ok   AwsJson11ServersDontDeserializeNullStructureValues
-skip AwsJson11ServersDontSerializeNullStructureValues: a null member
+ok   AwsJson11ServersDontSerializeNullStructureValues
 ok   can_call_operation_with_no_input_or_output
 ok   can_call_operation_with_optional_input
 ok   PutAndGetInlineDocumentsInput
@@ -96,7 +96,7 @@ ok   AwsJson11SupportsNegativeInfinityFloatInputs
 skip AwsJson11SupportsNaNFloatInputs: NaN (never equal to itself)
 ok   AwsJson11SupportsInfinityFloatInputs
 ok   AwsJson11SupportsNegativeInfinityFloatInputs
-skip AwsJson11SparseMapsSerializeNullValues: a null value
-skip AwsJson11SparseListsSerializeNull: a null value
-skip AwsJson11SparseMapsDeserializeNullValues: a null value
-skip AwsJson11SparseListsDeserializeNull: a null value
+ok   AwsJson11SparseMapsSerializeNullValues
+ok   AwsJson11SparseListsSerializeNull
+ok   AwsJson11SparseMapsDeserializeNullValues
+ok   AwsJson11SparseListsDeserializeNull

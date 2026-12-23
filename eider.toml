@@ -17,3 +17,9 @@ version = "0.10.0"
 git = "https://github.com/klxdev/eider-http.git"
 version = "0.10.0"
 uses = ["clock", "fs", "io", "net", "threads"]
+
+# decoding compressed requests, for a server's @requestCompression operations (smithy.server)
+[deps.compression]
+git = "https://github.com/klxdev/eider-compression.git"
+version = "0.10.0"
+uses = ["clock", "io"]

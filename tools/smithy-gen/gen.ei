@@ -24,7 +24,8 @@ import smithy.model
 /// (`aws.auth#unsignedPayload`, `aws.protocols#httpChecksum`,
 /// `aws.customizations#s3UnwrappedXmlOutput`) are honored, and whether a leading `/{Bucket}`
 /// label is left out of REST paths (S3: the bucket is in the endpoint).
-pub type Options = { proto: String, invoke: String, aws_traits: bool, bucket_in_host: bool }
+/// `server`: the module is a server's (`with_errors` sets it).
+pub type Options = { proto: String, invoke: String, aws_traits: bool, bucket_in_host: bool, server: bool }
 
 pub type Gen = {
     m: model.Model,
@@ -807,6 +808,7 @@ pub fn with_errors(g0: Gen, errors: List[String]) -> Gen {
     for oid in g.ops { mark(g, io_target(g, oid.copy(), "output"), inout written) }
     for e in errors { mark(g, e.copy(), inout written) }
     g.ins = written
+    g.opts.server = true
     g.outs = Map.new()
     g.shapes = order
     g
@@ -833,8 +835,8 @@ pub fn ety(g: Gen, sid: String) -> String {
     if is_float(k.copy()) { return s("f64") }
     if is(k.copy(), "blob") { return s("List[u8]") }
     if is(k.copy(), "timestamp") { return s("time.Timestamp") }
-    if is(k.copy(), "list") || is(k.copy(), "set") { return "List[{ety(g, list_target(g, sid))}]" }
-    if is(k.copy(), "map") { return "Map[String, {ety(g, map_target(g, sid))}]" }
+    if is(k.copy(), "list") || is(k.copy(), "set") { return "List[{item_type(g, sid.copy(), list_target(g, sid))}]" }
+    if is(k.copy(), "map") { return "Map[String, {item_type(g, sid.copy(), map_target(g, sid))}]" }
     type_name(g, sid)
 }
 
@@ -845,12 +847,90 @@ fn is_coll(g: Gen, sid: String) -> bool {
 
 fn required(mem: model.Member) -> bool { has(mem.traits.copy(), "smithy.api#required") }
 
+fn json_protocol(g: Gen) -> bool {
+    let p = g.opts.proto.copy()
+    is(p.copy(), "AwsJson1_0") || is(p.copy(), "AwsJson1_1") || is(p, "RestJson1")
+}
+
+/// A `@sparse` list or map of a JSON protocol holds nulls: its items are `Option`.
+pub fn sparse(g: Gen, sid: String) -> bool { json_protocol(g) && has(shape_traits(g, sid), "smithy.api#sparse") }
+
+/// The type of an item (or value) of collection `sid`, whose shape is `target`.
+pub fn item_type(g: Gen, sid: String, target: String) -> String {
+    let t = ety(g, target)
+    if sparse(g, sid) { return "Option[{t}]" }
+    t
+}
+
+/// The member's `@default`, when the generated types fill it in. A server always does; a
+/// client leaves `@clientOptional` members and the members of an `@input` structure unset.
+pub fn default_of(g: Gen, owner: String, mem: model.Member) -> Option[u32] {
+    let n = match model.trait_of(mem.traits.copy(), "smithy.api#default") {
+        Some(v) => v
+        None => return None
+    }
+    if json.is_null(g.m.doc, n) { return None }
+    if !g.opts.server {
+        if has(mem.traits.copy(), "smithy.api#clientOptional") { return None }
+        if has(shape_traits(g, owner), "smithy.api#input") { return None }
+    }
+    Some(n)
+}
+
+/// The expression for the value `n` of shape `sid`, as `@default` writes it.
+pub fn default_expr(g: Gen, sid: String, n: u32) -> String {
+    let d = g.m.doc
+    let k = kind(g, sid.copy())
+    let text = match str_node(d, n) {
+        Some(x) => x
+        None => txt(json.write(d, n))
+    }
+    if is(k.copy(), "document") {
+        let lit = ei_str(txt(json.write(d, n)))
+        return "String.from({lit})"
+    }
+    if is_strish(k.copy()) {
+        let lit = ei_str(text)
+        return "String.from({lit})"
+    }
+    if is(k.copy(), "boolean") { return if json.as_bool(d, n).unwrap_or(false) { s("true") } else { s("false") } }
+    if is_int(k.copy()) || is(k.copy(), "long") { return text }
+    if is_float(k.copy()) {
+        if str_node(d, n).is_some() {
+            let lit = ei_str(text)
+            return "codec.parse_f64(sys.lit({lit}))"
+        }
+        if bytes.find_byte(text.bytes(), 46, 0).is_some() || bytes.find_byte(text.bytes(), 101, 0).is_some() { return text }
+        return "{text}.0"
+    }
+    if is(k.copy(), "blob") {
+        let lit = ei_str(text)
+        return "codec.parse_blob(sys.lit({lit}))"
+    }
+    if is(k.copy(), "timestamp") {
+        if str_node(d, n).is_none() && bytes.find_byte(text.bytes(), 46, 0).is_none() { return "time.unix({text})" }
+        let lit = ei_str(text)
+        return "codec.parse_ts(sys.lit({lit})).unwrap_or(time.unix(0))"
+    }
+    zero(g, sid)
+}
+
+/// What a member that isn't `Option` holds when nothing sets it.
+pub fn absent_value(g: Gen, owner: String, mem: model.Member) -> String {
+    match default_of(g, owner, mem.copy()) {
+        Some(n) => default_expr(g, mem.target.copy(), n)
+        None => zero(g, mem.target.copy())
+    }
+}
+
 pub fn is_boxed(g: Gen, owner: String, mname: String) -> bool { g.boxed.contains(box_key(owner, mname)) }
 
 pub fn field_mode(g: Gen, owner: String, mem: model.Member) -> i32 {
     if is_boxed(g, owner, mem.name.copy()) { return BOX }
-    if is_coll(g, mem.target.copy()) { return COLL }
-    if required(mem) { return PLAIN }
+    let coll = is_coll(g, mem.target.copy())
+    if required(mem.copy()) || default_of(g, owner, mem).is_some() {
+        return if coll { COLL } else { PLAIN }
+    }
     OPT
 }
 
@@ -880,7 +960,7 @@ fn zero_field(g: Gen, owner: String, mem: model.Member) -> String {
     let mode = field_mode(g, owner, mem.copy())
     if mode == OPT { return s("None") }
     if mode == BOX { return s("List.new()") }
-    zero(g, mem.target)
+    absent_value(g, owner, mem)
 }
 
 /// A union member with no value: an empty structure (or `smithy.api#Unit`), not boxed.
@@ -951,7 +1031,10 @@ pub fn emit_ctors(g: Gen, inout o: String) {
         let mut zargs: List[String] = List.new()
         for mem in members(g, sid.copy()) {
             let mode = field_mode(g, sid.copy(), mem.copy())
-            if mode == PLAIN {
+            if mode != OPT && mode != BOX && default_of(g, sid.copy(), mem.copy()).is_some() {
+                args.push(absent_value(g, sid.copy(), mem.copy()))
+                zargs.push(absent_value(g, sid.copy(), mem.copy()))
+            } else if mode == PLAIN {
                 params.push("{snake(mem.name.copy())}: {ety(g, mem.target.copy())}")
                 args.push(snake(mem.name.copy()))
                 zargs.push(zero(g, mem.target.copy()))
@@ -1031,7 +1114,29 @@ fn jd_value(g: Gen, n: str, sid: String) -> String {
     "jd_{type_name(g, sid)}(d, {n})"
 }
 
+/// The structures that are an operation's input (a client's) or its output (a server's): only
+/// their HTTP-bound members stay out of the body; elsewhere the binding traits mean nothing.
+fn top_level(g: Gen) -> Map[String, bool] {
+    let mut out: Map[String, bool] = Map.new()
+    let key = if g.opts.server { "output" } else { "input" }
+    for oid in g.ops { out.insert(io_target(g, oid.copy(), key), true) }
+    if g.opts.server {
+        for sid in g.shapes {
+            if has(shape_traits(g, sid.copy()), "smithy.api#error") { out.insert(sid.copy(), true) }
+        }
+    }
+    out
+}
+
+/// Whether member `mem` of `sid` is left out of the serialized body.
+fn out_of_body(g: Gen, top: Map[String, bool], sid: String, mem: model.Member) -> bool {
+    if !top.contains(sid) { return false }
+    if g.opts.server { return rest_bound_out(g, mem) }
+    rest_bound(g, mem)
+}
+
 pub fn emit_json(g: Gen, inout o: String) {
+    let top = top_level(g)
     for sid in g.shapes {
         let k = kind(g, sid.copy())
         let ser = g.ins.contains(sid.copy())
@@ -1042,11 +1147,11 @@ pub fn emit_json(g: Gen, inout o: String) {
                 ws(inout o, "fn js_{name}(inout w: json.Writer, v: {name}) {{")
                 w(inout o, "    w.begin_object()")
                 for mem in members(g, sid.copy()) {
-                    if rest_bound(g, mem.copy()) { continue }
+                    if out_of_body(g, top, sid.copy(), mem.copy()) { continue }
                     let f = "v.{snake(mem.name.copy())}"
                     let key = ei_str(json_name(g, mem.copy()))
                     let mode = field_mode(g, sid.copy(), mem.copy())
-                    if mode == PLAIN || (mode == COLL && required(mem.copy())) {
+                    if mode == PLAIN || (mode == COLL && (required(mem.copy()) || default_of(g, sid.copy(), mem.copy()).is_some())) {
                         ws(inout o, "    w.key(sys.lit({key}))")
                         js_value(g, inout o, f, mem.target.copy(), mem.traits.copy(), 1)
                     } else if mode == COLL {
@@ -1085,7 +1190,7 @@ pub fn emit_json(g: Gen, inout o: String) {
                     } else if mode == BOX {
                         args.push("match codec.member(d, id, {key}) {{ Some(n) => List[{val}], None => List.new() }}")
                     } else {
-                        args.push("match codec.member(d, id, {key}) {{ Some(n) => {val}, None => {zero(g, mem.target.copy())} }}")
+                        args.push("match codec.member(d, id, {key}) {{ Some(n) => {val}, None => {absent_value(g, sid.copy(), mem.copy())} }}")
                     }
                 }
                 emit_args(inout o, name, args)
@@ -1153,12 +1258,22 @@ pub fn emit_json(g: Gen, inout o: String) {
         } else if is(k.copy(), "list") {
             let fname = coll_fn(sid.copy())
             let mem = part(g, sid.copy(), "member")
-            let et = ety(g, mem.target.copy())
+            let et = item_type(g, sid.copy(), mem.target.copy())
+            let holes = sparse(g, sid.copy())
             if ser {
                 ws(inout o, "fn js_{fname}(inout w: json.Writer, v: List[{et}]) {{")
                 w(inout o, "    w.begin_array()")
                 w(inout o, r#"    for x in v {"#)
-                js_value(g, inout o, s("x"), mem.target.copy(), mem.traits.copy(), 2)
+                if holes {
+                    w(inout o, r#"        match x {"#)
+                    w(inout o, r#"            Some(y) => {"#)
+                    js_value(g, inout o, s("y"), mem.target.copy(), mem.traits.copy(), 4)
+                    w(inout o, r#"            }"#)
+                    w(inout o, "            None => w.null_value()")
+                    w(inout o, r#"        }"#)
+                } else {
+                    js_value(g, inout o, s("x"), mem.target.copy(), mem.traits.copy(), 2)
+                }
                 w(inout o, r#"    }"#)
                 w(inout o, "    w.end_array()")
                 w(inout o, r#"}"#)
@@ -1169,7 +1284,11 @@ pub fn emit_json(g: Gen, inout o: String) {
                 ws(inout o, "    let mut out: List[{et}] = List.new()")
                 w(inout o, r#"    for i in 0..json.len(d, id) {"#)
                 w(inout o, "        let n = json.at(d, id, i).unwrap()")
-                ws(inout o, "        if !json.is_null(d, n) {{ out.push({jd_n(g, mem.target.copy())}) }}")
+                if holes {
+                    ws(inout o, "        if json.is_null(d, n) {{ out.push(None) }} else {{ out.push(Some({jd_n(g, mem.target.copy())})) }}")
+                } else {
+                    ws(inout o, "        if !json.is_null(d, n) {{ out.push({jd_n(g, mem.target.copy())}) }}")
+                }
                 w(inout o, r#"    }"#)
                 w(inout o, "    out")
                 w(inout o, r#"}"#)
@@ -1178,13 +1297,23 @@ pub fn emit_json(g: Gen, inout o: String) {
         } else if is(k.copy(), "map") {
             let fname = coll_fn(sid.copy())
             let val = part(g, sid.copy(), "value")
-            let vt = ety(g, val.target.copy())
+            let vt = item_type(g, sid.copy(), val.target.copy())
+            let holes = sparse(g, sid.copy())
             if ser {
                 ws(inout o, "fn js_{fname}(inout w: json.Writer, v: Map[String, {vt}]) {{")
                 w(inout o, "    w.begin_object()")
                 w(inout o, r#"    for (k, x) in v.entries() {"#)
                 w(inout o, "        w.key(k.bytes())")
-                js_value(g, inout o, s("x"), val.target.copy(), val.traits.copy(), 2)
+                if holes {
+                    w(inout o, r#"        match x {"#)
+                    w(inout o, r#"            Some(y) => {"#)
+                    js_value(g, inout o, s("y"), val.target.copy(), val.traits.copy(), 4)
+                    w(inout o, r#"            }"#)
+                    w(inout o, "            None => w.null_value()")
+                    w(inout o, r#"        }"#)
+                } else {
+                    js_value(g, inout o, s("x"), val.target.copy(), val.traits.copy(), 2)
+                }
                 w(inout o, r#"    }"#)
                 w(inout o, "    w.end_object()")
                 w(inout o, r#"}"#)
@@ -1195,10 +1324,15 @@ pub fn emit_json(g: Gen, inout o: String) {
                 ws(inout o, "    let mut out: Map[String, {vt}] = Map.deterministic()")
                 w(inout o, r#"    for i in 0..json.len(d, id) {"#)
                 w(inout o, "        let n = json.val_at(d, id, i).unwrap()")
-                w(inout o, r#"        if !json.is_null(d, n) {"#)
-                w(inout o, "            let k = codec.j_string(d, json.key_at(d, id, i).unwrap())")
-                ws(inout o, "            out.insert(k, {jd_n(g, val.target.copy())})")
-                w(inout o, r#"        }"#)
+                if holes {
+                    w(inout o, "        let k = codec.j_string(d, json.key_at(d, id, i).unwrap())")
+                    ws(inout o, "        if json.is_null(d, n) {{ out.insert(k, None) }} else {{ out.insert(k, Some({jd_n(g, val.target.copy())})) }}")
+                } else {
+                    w(inout o, r#"        if !json.is_null(d, n) {"#)
+                    w(inout o, "            let k = codec.j_string(d, json.key_at(d, id, i).unwrap())")
+                    ws(inout o, "            out.insert(k, {jd_n(g, val.target.copy())})")
+                    w(inout o, r#"        }"#)
+                }
                 w(inout o, r#"    }"#)
                 w(inout o, "    out")
                 w(inout o, r#"}"#)
@@ -1322,6 +1456,8 @@ fn emit_query(g: Gen, inout o: String) {
             w(inout o, "        let x = v[i].copy()")
             qs_value(g, inout o, s("codec.index(base.copy(), i + 1)"), s("x"), mem.target.copy(), mem.traits.copy(), 2)
             w(inout o, r#"    }"#)
+            // an empty list is said so
+            w(inout o, r#"    if v.len() == 0 { f.push((prefix.copy(), String.from(""))) }"#)
             w(inout o, r#"}"#)
             blank(inout o)
         } else if is(k.copy(), "map") {
@@ -1367,15 +1503,17 @@ fn xd_member(g: Gen, owner: String, mem: model.Member) -> String {
         if mode == OPT {
             return "match xml.attr(d, id, {name}) {{ Some(a) => Some(String.from_bytes(a).unwrap_or(String.from(\"\"))), None => None }}"
         }
-        return "match xml.attr(d, id, {name}) {{ Some(a) => String.from_bytes(a).unwrap_or(String.from(\"\")), None => {zero(g, t)} }}"
+        return "match xml.attr(d, id, {name}) {{ Some(a) => String.from_bytes(a).unwrap_or(String.from(\"\")), None => {absent_value(g, owner, mem)} }}"
     }
     if is_coll(g, t.copy()) {
-        return "xd_{coll_fn(t)}(d, id, {name}, {flat_of(mem.traits.copy())})"
+        let read = "xd_{coll_fn(t)}(d, id, {name}, {flat_of(mem.traits.copy())})"
+        if mode == OPT { return "if codec.x_child(d, id, {name}).is_some() {{ Some({read}) }} else {{ None }}" }
+        return read
     }
     let val = xd_n(g, t.copy())
     if mode == OPT { return "match codec.x_child(d, id, {name}) {{ Some(n) => Some({val}), None => None }}" }
     if mode == BOX { return "match codec.x_child(d, id, {name}) {{ Some(n) => List[{val}], None => List.new() }}" }
-    "match codec.x_child(d, id, {name}) {{ Some(n) => {val}, None => {zero(g, t)} }}"
+    "match codec.x_child(d, id, {name}) {{ Some(n) => {val}, None => {absent_value(g, owner, mem)} }}"
 }
 
 fn emit_xml_de(g: Gen, inout o: String) {
@@ -1570,6 +1708,7 @@ fn xs_open(inout o: String) {
 }
 
 fn emit_xml_ser(g: Gen, inout o: String) {
+    let top = top_level(g)
     for sid in g.shapes {
         if !g.ins.contains(sid.copy()) { continue }
         let k = kind(g, sid.copy())
@@ -1590,7 +1729,7 @@ fn emit_xml_ser(g: Gen, inout o: String) {
                 }
             }
             for mem in members(g, sid.copy()) {
-                if has(mem.traits.copy(), "smithy.api#xmlAttribute") || rest_bound(g, mem.copy()) { continue }
+                if has(mem.traits.copy(), "smithy.api#xmlAttribute") || out_of_body(g, top, sid.copy(), mem.copy()) { continue }
                 let fld = "v.{snake(mem.name.copy())}"
                 let nm = ei_str(xml_name(g, mem.copy()))
                 let mode = field_mode(g, sid.copy(), mem.copy())
@@ -1821,6 +1960,21 @@ fn find_member(ms: List[model.Member], name: String) -> Option[model.Member] {
     None
 }
 
+/// Opens a `match` on an optional collection member: the name its value goes by inside.
+fn open_opt(inout o: String, fld: String, mode: i32) -> String {
+    if mode != OPT { return fld }
+    ws(inout o, "    match {fld} {{")
+    w(inout o, r#"        Some(cv) => {"#)
+    s("cv")
+}
+
+fn close_opt(inout o: String, mode: i32) {
+    if mode != OPT { return }
+    w(inout o, r#"        }"#)
+    w(inout o, r#"        None => {}"#)
+    w(inout o, r#"    }"#)
+}
+
 fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
     let ht = model.trait_of(shape_traits(g, oid), "smithy.api#http").unwrap()
     let d = g.m.doc
@@ -1890,10 +2044,12 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
                 let qn = ei_str(qn0)
                 if is(kind(g, t.copy()), "list") {
                     let et = part(g, t.copy(), "member")
-                    ws(inout o, "    for x in {fld} {{")
+                    let src = open_opt(inout o, fld.copy(), mode)
+                    ws(inout o, "    for x in {src} {{")
                     let tx = text_of(g, s("x"), et.target.copy(), et.traits.copy(), "date-time")
                     ws(inout o, "        req.query.push(codec.query_pair(String.from({qn}), {tx}))")
                     w(inout o, r#"    }"#)
+                    close_opt(inout o, mode)
                 } else if mode == OPT {
                     ws(inout o, "    match {fld} {{")
                     let tx = text_of(g, s("x"), t.copy(), tr.copy(), "date-time")
@@ -1913,13 +2069,15 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
                 let hn = ei_str(hn0)
                 if is(kind(g, t.copy()), "list") {
                     let et = part(g, t.copy(), "member")
-                    ws(inout o, "    if {fld}.len() > 0 {{")
+                    let src = open_opt(inout o, fld.copy(), mode)
+                    if mode == OPT { w(inout o, r#"    if true {"#) } else { ws(inout o, "    if {src}.len() > 0 {{") }
                     w(inout o, "        let mut items: List[String] = List.new()")
                     let tx = text_of(g, s("x"), et.target.copy(), et.traits.copy(), "http-date")
-                    ws(inout o, "        for x in {fld} {{ items.push({tx}) }}")
+                    ws(inout o, "        for x in {src} {{ items.push({tx}) }}")
                     let hl = if is_http_date_list(g, et.copy()) { "header_list_plain" } else { "header_list" }
                     ws(inout o, "        req.header({hn}, codec.{hl}(items))")
                     w(inout o, r#"    }"#)
+                    close_opt(inout o, mode)
                 } else if mode == OPT {
                     ws(inout o, "    match {fld} {{")
                     let tx = header_text(g, s("x"), t.copy(), tr.copy())
@@ -1943,7 +2101,8 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
                         None => {}
                     }
                 }
-                ws(inout o, "    for (k, x) in {fld}.entries() {{")
+                let src = open_opt(inout o, fld.copy(), mode)
+                ws(inout o, "    for (k, x) in {src}.entries() {{")
                 if named.len() > 0 && pre.is_empty() {
                     // a member bound to the header wins over the map's entry
                     let cond = join(named, " || ")
@@ -1953,6 +2112,7 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
                 w(inout o, "        bytes.append(inout hn, k.bytes())")
                 w(inout o, "        req.headers.push(http.Header(hn, x.bytes()))")
                 w(inout o, r#"    }"#)
+                close_opt(inout o, mode)
                 continue
             }
             None => {}
@@ -1971,9 +2131,10 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
                 }
             }
             let vlist = is(kind(g, map_target(g, t.copy())), "list")
+            let src = open_opt(inout o, fld.copy(), mode)
             if named.len() > 0 {
                 let cond = join(named, " || ")
-                ws(inout o, "    for (k, x) in {fld}.entries() {{")
+                ws(inout o, "    for (k, x) in {src}.entries() {{")
                 ws(inout o, "        if {cond} {{ continue }}")
                 if vlist {
                     w(inout o, r#"        for y in x { req.query.push(codec.query_pair(k.copy(), y.copy())) }"#)
@@ -1982,12 +2143,13 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
                 }
                 w(inout o, r#"    }"#)
             } else if vlist {
-                ws(inout o, "    for (k, x) in {fld}.entries() {{")
+                ws(inout o, "    for (k, x) in {src}.entries() {{")
                 w(inout o, r#"        for y in x { req.query.push(codec.query_pair(k.copy(), y.copy())) }"#)
                 w(inout o, r#"    }"#)
             } else {
-                ws(inout o, "    for (k, x) in {fld}.entries() {{ req.query.push(codec.query_pair(k.copy(), x.copy())) }}")
+                ws(inout o, "    for (k, x) in {src}.entries() {{ req.query.push(codec.query_pair(k.copy(), x.copy())) }}")
             }
+            close_opt(inout o, mode)
             continue
         }
         body_members = true
@@ -2156,12 +2318,18 @@ fn emit_rest_output(g: Gen, inout o: String, out_sid: String, inout hl: List[(St
         match trait_str(g, tr.copy(), "smithy.api#httpPrefixHeaders") {
             Some(p0) => {
                 let pre = lower(p0.bytes())
+                let mut into = fld.copy()
+                if mode == OPT {
+                    into = "prefixed_{snake(mem.name.copy())}"
+                    ws(inout o, "    let mut {into}: {ety(g, t.copy())} = Map.deterministic()")
+                }
                 w(inout o, r#"    for h in resp.headers {"#)
                 w(inout o, "        let ln = codec.lower(h.name.copy())")
                 ws(inout o, "        if bytes.starts_with(ln, sys.lit({ei_str(txt(pre.copy()))})) {{")
-                ws(inout o, "            {fld}.insert(String.from_bytes(bytes.slice(ln, {pre.len()}, ln.len())).unwrap_or(String.from(\"\")), String.from_bytes(h.value.copy()).unwrap_or(String.from(\"\")))")
+                ws(inout o, "            {into}.insert(String.from_bytes(bytes.slice(ln, {pre.len()}, ln.len())).unwrap_or(String.from(\"\")), String.from_bytes(h.value.copy()).unwrap_or(String.from(\"\")))")
                 w(inout o, r#"        }"#)
                 w(inout o, r#"    }"#)
+                if mode == OPT { ws(inout o, "    if {into}.len() > 0 {{ {fld} = Some({into}) }}") }
                 continue
             }
             None => {}
@@ -2455,7 +2623,7 @@ fn emit_pages(g: Gen, inout o: String, oid: String, fname: String, inp: String, 
     let ik = kind(g, im.target.copy())
     let ok = kind(g, om.target.copy())
     let string_tok = is_str_enum(ik.copy()) && is_str_enum(ok.copy()) && field_mode(g, inp.copy(), im.copy()) == OPT && field_mode(g, out.copy(), om.copy()) == OPT
-    let map_tok = is(ik, "map") && is(ok, "map")
+    let map_tok = is(ik, "map") && is(ok, "map") && field_mode(g, inp.copy(), im.copy()) == OPT && field_mode(g, out.copy(), om.copy()) == OPT
     if !(string_tok || map_tok) { return }
     let tin = type_name(g, inp.copy())
     let tout = type_name(g, out.copy())
@@ -2468,10 +2636,10 @@ fn emit_pages(g: Gen, inout o: String, oid: String, fname: String, inp: String, 
     ws(inout o, "        let page = {fname}(c, next.copy())?")
     ws(inout o, "        let token = page.{snake(ot.copy())}.copy()")
     w(inout o, "        pages.push(page)")
-    if string_tok {
+    if string_tok || map_tok {
         w(inout o, r#"        match token {"#)
         w(inout o, r#"            Some(t) => {"#)
-        w(inout o, r#"                if t.is_empty() { break }"#)
+        w(inout o, r#"                if t.len() == 0 { break }"#)
         ws(inout o, "                match next.{sit} {{")
         w(inout o, r#"                    Some(prev) => { if prev == t { break } }"#)
         w(inout o, r#"                    None => {}"#)
@@ -2480,9 +2648,6 @@ fn emit_pages(g: Gen, inout o: String, oid: String, fname: String, inp: String, 
         w(inout o, r#"            }"#)
         w(inout o, "            None => break")
         w(inout o, r#"        }"#)
-    } else {
-        w(inout o, r#"        if token.len() == 0 { break }"#)
-        ws(inout o, "        next.{sit} = token")
     }
     w(inout o, r#"    }"#)
     w(inout o, "    Ok(pages)")

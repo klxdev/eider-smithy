@@ -11,7 +11,9 @@ import std.regex
 import std.strings
 import std.time
 import std.utf8
+import compression
 import http
+import http.compress
 import json
 import smithy.client
 import smithy.codec
@@ -131,6 +133,32 @@ pub fn check_enum(inout c: Cx, path: String, v: String, values: List[String]) {
     }
     rest.push_str("]")
     fail(inout c, path, String.from(""), rest)
+}
+
+/// Whether a `@uniqueItems` list holds a value twice.
+pub fn has_duplicates[T: Eq](xs: List[T]) -> bool {
+    for i in 0..xs.len() {
+        for j in (i + 1)..xs.len() {
+            if xs[i] == xs[j] { return true }
+        }
+    }
+    false
+}
+
+pub fn not_unique(inout c: Cx, path: String) { fail(inout c, path, String.from(""), String.from("Member must have unique values")) }
+
+/// Whether the body is an object with no members (how an unset structure payload is sent).
+pub fn empty_object(body: List[u8]) -> bool {
+    match json.parse(body) {
+        Ok(d) => json.kind(d, d.root) == json.OBJECT && json.len(d, d.root) == 0
+        Err(_) => false
+    }
+}
+
+/// Undoes the request's `Content-Encoding` (for `@requestCompression` operations): the request
+/// as sent, or the response to answer a body that can't be decoded or is too large once it is.
+pub fn inflate(r: http.Request) -> Result[http.Request, http.Response] {
+    compress.decode_request(r, false, compression.limits())
 }
 
 // ------------------------------------------------------------------ JSON values
@@ -470,8 +498,13 @@ pub fn error(p: client.Protocol, status: i32, name: str, id: str, body: List[u8]
     let mut r = response(status)
     match p {
         client.AwsJson1_0 | client.AwsJson1_1 => {
+            // 1.0 names an error by its shape id, 1.1 by its name alone
+            let kind = match p {
+                client.AwsJson1_0 => id
+                _ => name
+            }
             let mut b = sys.lit("{{\"__type\":")
-            bytes.append(inout b, json.quote(sys.lit(id)))
+            bytes.append(inout b, json.quote(sys.lit(kind)))
             if body.len() > 2 { b.push(44) }
             if body.len() > 1 { bytes.append(inout b, bytes.slice(body, 1, body.len())) } else { b.push(125) }
             put_json(inout r, p, b)
@@ -482,6 +515,12 @@ pub fn error(p: client.Protocol, status: i32, name: str, id: str, body: List[u8]
         }
     }
     r
+}
+
+/// An error the model doesn't name, such as a refusal by authentication: status `status`,
+/// error name `name`, and `message`.
+pub fn refusal(p: client.Protocol, status: i32, name: str, message: str) -> http.Response {
+    message_error(p, status, name, String.from(message))
 }
 
 fn message_error(p: client.Protocol, status: i32, name: str, message: String) -> http.Response {

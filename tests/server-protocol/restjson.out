@@ -36,7 +36,7 @@ ok   RestJsonComplexErrorWithNoMessage
 ok   RestJsonEmptyComplexErrorWithNoMessage
 ok   RestJsonHttpChecksumRequired
 ok   RestJsonHttpEmptyPrefixHeadersRequestServer
-FAIL RestJsonHttpEmptyPrefixHeadersResponseServer: header hello differs
+ok   RestJsonHttpEmptyPrefixHeadersResponseServer
 ok   RestJsonEnumPayloadRequest
 ok   RestJsonEnumPayloadResponse
 ok   RestJsonHttpPayloadTraitsWithBlob
@@ -50,7 +50,7 @@ ok   RestJsonHttpPayloadTraitsWithMediaTypeWithBlob
 ok   RestJsonHttpPayloadTraitsWithMediaTypeWithBlob
 ok   RestJsonHttpPayloadWithStructure
 ok   RestJsonHttpPayloadWithStructure
-skip RestJsonHttpPayloadWithStructureAndEmptyResponseBody: a null member
+ok   RestJsonHttpPayloadWithStructureAndEmptyResponseBody
 ok   RestJsonHttpPayloadWithUnion
 ok   RestJsonHttpPayloadWithUnsetUnion
 ok   RestJsonHttpPayloadWithUnion
@@ -70,7 +70,7 @@ ok   RestJsonHttpResponseCode
 ok   RestJsonHttpResponseCodeDefaultsToModeledCode
 ok   RestJsonStringPayloadRequest
 ok   RestJsonStringPayloadResponse
-FAIL RestJsonIgnoreQueryParamsInResponse: body is {}
+ok   RestJsonIgnoreQueryParamsInResponse
 ok   RestJsonInputAndOutputWithStringHeaders
 ok   RestJsonInputAndOutputWithQuotedStringHeaders
 ok   RestJsonInputAndOutputWithNumericHeaders
@@ -100,7 +100,7 @@ ok   RestJsonJsonIntEnums
 ok   RestJsonLists
 ok   RestJsonListsEmpty
 ok   RestJsonLists
-FAIL RestJsonListsEmpty: body is {}
+ok   RestJsonListsEmpty
 ok   RestJsonJsonMaps
 ok   RestJsonSerializesZeroValuesInMaps
 ok   RestJsonSerializesDenseSetMap
@@ -150,14 +150,14 @@ ok   RestJsonNoInputAndNoOutput
 ok   RestJsonNoInputAndOutput
 ok   RestJsonNoInputAndOutputAllowsAccept
 ok   RestJsonNoInputAndOutputWithJson
-skip RestJsonNullAndEmptyHeaders: a null member
+ok   RestJsonNullAndEmptyHeaders
 ok   RestJsonSerializesEmptyQueryValue
 ok   RestJsonServersAcceptStaticQueryParamAsEmptyString
-ok   RestJsonOmitsEmptyListQueryValues
-FAIL RestJsonServerPopulatesDefaultsWhenMissingInRequestBody: read differently: defaults topLevelDefault otherTopLevelDefault
-FAIL RestJsonServerPopulatesDefaultsInResponseWhenMissingInParams: body is {}
-FAIL RestJsonServerPopulatesNestedDefaultsWhenMissingInRequestBody: read differently: topLevel
-FAIL RestJsonServerPopulatesNestedDefaultValuesWhenMissingInInResponseParams: body is {"dialog":{"language":"en"},"dialogList":[{},{"farewell":{}},{"language":"it","greeting":"ciao","farewell":{"phrase":"arrivederci"}}],"dialogMap":{"emptyDialog":{},"nonEmptyDialog":{"greeting":"konnichiwa","farewell":{"phrase":"sayonara"}},"partialEmptyDialog":{"language":"en","farewell":{}}}}
+FAIL RestJsonOmitsEmptyListQueryValues: read differently: queryStringList queryIntegerList queryDoubleList queryBooleanList queryTimestampList queryEnumList queryIntegerEnumList
+ok   RestJsonServerPopulatesDefaultsWhenMissingInRequestBody
+ok   RestJsonServerPopulatesDefaultsInResponseWhenMissingInParams
+ok   RestJsonServerPopulatesNestedDefaultsWhenMissingInRequestBody
+ok   RestJsonServerPopulatesNestedDefaultValuesWhenMissingInInResponseParams
 ok   RestJsonInputUnionWithUnitMember
 ok   RestJsonOutputUnionWithUnitMember
 ok   PostUnionWithJsonNameRequest1
@@ -180,22 +180,22 @@ skip RestJsonSupportsNaNFloatInputs: NaN (never equal to itself)
 ok   RestJsonSupportsInfinityFloatInputs
 ok   RestJsonSupportsNegativeInfinityFloatInputs
 ok   RestJsonSimpleScalarProperties
-skip RestJsonServersDontSerializeNullStructureValues: a null member
+ok   RestJsonServersDontSerializeNullStructureValues
 skip RestJsonSupportsNaNFloatInputs: NaN (never equal to itself)
 ok   RestJsonSupportsInfinityFloatInputs
 ok   RestJsonSupportsNegativeInfinityFloatInputs
-skip RestJsonSparseListsSerializeNull: a null value
-skip RestJsonSparseListsSerializeNull: a null value
+ok   RestJsonSparseListsSerializeNull
+ok   RestJsonSparseListsSerializeNull
 ok   RestJsonSparseJsonMaps
-skip RestJsonSerializesSparseNullMapValues: a null value
+ok   RestJsonSerializesSparseNullMapValues
 ok   RestJsonSerializesZeroValuesInSparseMaps
 ok   RestJsonSerializesSparseSetMap
-skip RestJsonSerializesSparseSetMapAndRetainsNull: a null value
+ok   RestJsonSerializesSparseSetMapAndRetainsNull
 ok   RestJsonSparseJsonMaps
-skip RestJsonDeserializesSparseNullMapValues: a null value
+ok   RestJsonDeserializesSparseNullMapValues
 ok   RestJsonDeserializesZeroValuesInSparseMaps
 ok   RestJsonDeserializesSparseSetMap
-skip RestJsonDeserializesSparseSetMapAndRetainsNull: a null value
+ok   RestJsonDeserializesSparseSetMapAndRetainsNull
 ok   RestJsonStreamingTraitsWithBlob
 ok   RestJsonStreamingTraitsWithNoBlobBody
 ok   RestJsonStreamingTraitsWithBlob
@@ -211,9 +211,9 @@ ok   RestJsonHttpGetWithNoModeledBody
 ok   RestJsonHttpGetWithHeaderMemberNoModeledBody
 ok   RestJsonHttpWithEmptyBlobPayload
 ok   RestJsonTestPayloadBlob
-FAIL RestJsonHttpWithEmptyStructurePayload: read differently: payloadConfig
+ok   RestJsonHttpWithEmptyStructurePayload
 ok   RestJsonTestPayloadStructure
-FAIL RestJsonHttpWithHeadersButNoPayload: read differently: payloadConfig
+ok   RestJsonHttpWithHeadersButNoPayload
 ok   RestJsonHttpPostWithNoInput
 ok   RestJsonHttpPostWithNoModeledBody
 ok   RestJsonHttpWithPostHeaderMemberNoModeledBody

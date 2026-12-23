@@ -263,6 +263,11 @@ pub fn struct_value(g: gen.Gen, inout c: Cases, sid: String, node: Option[u32]) 
         let mode = gen.field_mode(g, sid.copy(), mem.copy())
         match entry(d, node, mem.name.copy()) {
             Some(v) => {
+                // a null member is an unset one
+                if json.kind(d, v) == json.NULL && mode == gen.OPT {
+                    fields.push(s("None"))
+                    continue
+                }
                 if json.kind(d, v) == json.NULL { return Err(s("a null member")) }
                 let e = value(g, inout c, mem.target.copy(), v)?
                 if mode == gen.OPT {
@@ -274,7 +279,9 @@ pub fn struct_value(g: gen.Gen, inout c: Cases, sid: String, node: Option[u32]) 
                 }
             }
             None => {
-                if mode == gen.PLAIN {
+                if mode != gen.OPT && mode != gen.BOX && gen.default_of(g, sid.copy(), mem.copy()).is_some() {
+                    fields.push(gen.absent_value(g, sid.copy(), mem.copy()))
+                } else if mode == gen.PLAIN {
                     fields.push(zero(g, inout c, mem.target.copy())?)
                 } else if mode == gen.COLL {
                     fields.push(if is(gen.kind(g, mem.target.copy()), "list") { s("List.new()") } else { s("Map.deterministic()") })
@@ -331,25 +338,41 @@ pub fn value(g: gen.Gen, inout c: Cases, sid: String, id: u32) -> Result[String,
     if is(k.copy(), "blob") { return Ok(cat(List[s("sys.lit("), lit(gen.str_node(d, id).unwrap_or(String.from(""))), s(")")])) }
     if is(k.copy(), "timestamp") { return timestamp(d, id) }
     if is(k.copy(), "list") {
+        let holes = gen.sparse(g, sid.copy())
         let et = gen.list_target(g, sid)
         if json.len(d, id) == 0 { return Ok(s("List.new()")) }
         let mut items: List[String] = List.new()
-        for i in 0..json.len(d, id) { items.push(value(g, inout c, et.copy(), json.at(d, id, i).unwrap())?) }
+        for i in 0..json.len(d, id) {
+            let n = json.at(d, id, i).unwrap()
+            if holes && json.kind(d, n) == json.NULL {
+                items.push(s("None"))
+                continue
+            }
+            let e = value(g, inout c, et.copy(), n)?
+            items.push(if holes { cat(List[s("Some("), e, s(")")]) } else { e })
+        }
         return Ok(cat(List[s("List["), join(items, ", "), s("]")]))
     }
     if is(k.copy(), "map") {
-        let vt = gen.map_target(g, sid)
+        let holes = gen.sparse(g, sid.copy())
+        let vt = gen.map_target(g, sid.copy())
         if json.len(d, id) == 0 { return Ok(s("Map.deterministic()")) }
         c.maps += 1
         let n = c.maps
         let name = "map_{n}"
-        let ty = cat(List[s("Map[String, "), qualified(g, gen.ety(g, vt.copy())), s("]")])
+        let ty = cat(List[s("Map[String, "), qualified(g, gen.item_type(g, sid, vt.copy())), s("]")])
         let mut lines: List[String] = List.new()
         lines.push(cat(List[s("fn "), name.copy(), s("() -> "), ty.copy(), s(" {{")]))
         lines.push(cat(List[s("    let mut m: "), ty, s(" = Map.deterministic()")]))
         for i in 0..json.len(d, id) {
             let mk = gen.str_node(d, json.key_at(d, id, i).unwrap()).unwrap_or(String.from(""))
-            let mv = value(g, inout c, vt.copy(), json.val_at(d, id, i).unwrap())?
+            let node = json.val_at(d, id, i).unwrap()
+            let mv = if holes && json.kind(d, node) == json.NULL {
+                s("None")
+            } else {
+                let e = value(g, inout c, vt.copy(), node)?
+                if holes { cat(List[s("Some("), e, s(")")]) } else { e }
+            }
             lines.push(cat(List[s("    m.insert(String.from("), lit(mk), s("), "), mv, s(")")]))
         }
         lines.push(s("    m"))

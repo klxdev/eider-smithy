@@ -13,7 +13,7 @@ pub type GetNoteInput = { id: String }
 
 pub type Content = | Content_text(v: String) | Content_items(v: List[String]) | Content_Unknown(name: String)
 
-pub type Note = { id: String, title: String, stars: Option[i32], tags: List[String], content: Option[Content] }
+pub type Note = { id: String, title: String, stars: Option[i32], tags: Option[List[String]], content: Option[Content] }
 
 pub type GetNoteOutput = { note: Note }
 
@@ -21,7 +21,7 @@ pub type ListNotesInput = { tag: Option[String], limit: Option[i32] }
 
 pub type ListNotesOutput = { notes: List[Note] }
 
-pub type PutNoteInput = { id: String, title: String, stars: Option[i32], tags: List[String], content: Option[Content], author: Option[String] }
+pub type PutNoteInput = { id: String, title: String, stars: Option[i32], tags: Option[List[String]], content: Option[Content], author: Option[String] }
 
 pub type PutNoteOutput = { id: String, replaced: Option[bool] }
 
@@ -35,9 +35,9 @@ pub fn new_get_note_input(id: String) -> GetNoteInput { GetNoteInput(id) }
 fn zero_GetNoteInput() -> GetNoteInput { GetNoteInput(String.from("")) }
 
 /// A Note with its required members, the others unset.
-pub fn new_note(id: String, title: String) -> Note { Note(id, title, None, List.new(), None) }
+pub fn new_note(id: String, title: String) -> Note { Note(id, title, None, None, None) }
 
-fn zero_Note() -> Note { Note(String.from(""), String.from(""), None, List.new(), None) }
+fn zero_Note() -> Note { Note(String.from(""), String.from(""), None, None, None) }
 
 /// A GetNoteOutput with its required members, the others unset.
 pub fn new_get_note_output(note: Note) -> GetNoteOutput { GetNoteOutput(note) }
@@ -55,9 +55,9 @@ pub fn new_list_notes_output() -> ListNotesOutput { ListNotesOutput(List.new()) 
 fn zero_ListNotesOutput() -> ListNotesOutput { ListNotesOutput(List.new()) }
 
 /// A PutNoteInput with its required members, the others unset.
-pub fn new_put_note_input(id: String, title: String) -> PutNoteInput { PutNoteInput(id, title, None, List.new(), None, None) }
+pub fn new_put_note_input(id: String, title: String) -> PutNoteInput { PutNoteInput(id, title, None, None, None, None) }
 
-fn zero_PutNoteInput() -> PutNoteInput { PutNoteInput(String.from(""), String.from(""), None, List.new(), None, None) }
+fn zero_PutNoteInput() -> PutNoteInput { PutNoteInput(String.from(""), String.from(""), None, None, None, None) }
 
 /// A PutNoteOutput with its required members, the others unset.
 pub fn new_put_note_output(id: String) -> PutNoteOutput { PutNoteOutput(id, None) }
@@ -111,9 +111,12 @@ fn js_Note(inout w: json.Writer, v: Note) {
         }
         None => {}
     }
-    if v.tags.len() > 0 {
-        w.key(sys.lit("tags"))
-        js_CTags(inout w, v.tags)
+    match v.tags {
+        Some(x) => {
+            w.key(sys.lit("tags"))
+            js_CTags(inout w, x)
+        }
+        None => {}
     }
     match v.content {
         Some(x) => {
@@ -292,7 +295,7 @@ fn sd_PutNoteInput(inout cx: server.Cx, d: json.Doc, id: u32, path: String) -> P
             let p = server.at(path.copy(), String.from("tags"))
             let v = sd_CTags(inout cx, d, n, p.copy())
             server.check_length(inout cx, p.copy(), v.len() as i64, -1, 4)
-            out.tags = v
+            out.tags = Some(v)
         }
         None => {}
     }
@@ -332,9 +335,50 @@ pub trait NotesService {
     fn put_note(self, input: PutNoteInput) -> Result[PutNoteOutput, PutNoteError] uses net, io, clock, threads, fs
 }
 
-/// The service as an HTTP handler.
+/// The service as an HTTP handler. It authenticates nobody: use `handler_for` for that.
 pub fn handler[S: NotesService](s: S) -> http.Handler uses net, io, clock, threads, fs {
     |r: http.Request| -> http.Response { dispatch(s, r) }
+}
+
+/// The service as an HTTP handler that decides per request: `open` is given the operation's
+/// name and the request, before the request's input is read, and returns the service to
+/// call (which can hold who the caller is) or the response that refuses it (`refuse`, or an
+/// `err_` function for a modeled error).
+pub fn handler_for[S: NotesService](open: fn(str, http.Request) -> Result[S, http.Response]) -> http.Handler uses net, io, clock, threads, fs {
+    |r: http.Request| -> http.Response {
+        let (op, _) = find(r.copy())
+        if op < 0 { return server.unknown_operation(client.RestJson1) }
+        match open(operation_name(op), r.copy()) {
+            Ok(s) => dispatch(s, r)
+            Err(x) => x
+        }
+    }
+}
+
+/// One service behind a check: `check` is given the operation's name and the request, before
+/// the request's input is read, and returns None to let it through or the response that
+/// refuses it. For a service whose value can't be made per request (it holds a lock).
+pub fn guarded[S: NotesService](s: S, check: fn(str, http.Request) -> Option[http.Response]) -> http.Handler uses net, io, clock, threads, fs {
+    |r: http.Request| -> http.Response {
+        let (op, _) = find(r.copy())
+        if op < 0 { return server.unknown_operation(client.RestJson1) }
+        match check(operation_name(op), r.copy()) {
+            Some(x) => x
+            None => dispatch(s, r)
+        }
+    }
+}
+
+/// A refusal the model doesn't name, such as 401 for a caller who didn't authenticate.
+pub fn refuse(status: i32, name: str, message: str) -> http.Response {
+    server.refusal(client.RestJson1, status, name, message)
+}
+
+fn operation_name(op: i32) -> str {
+    if op == 0 { return "GetNote" }
+    if op == 1 { return "ListNotes" }
+    if op == 2 { return "PutNote" }
+    ""
 }
 
 /// The operation a request is for (its number here; -1: none) and the path's labels.
@@ -524,7 +568,7 @@ fn in_put_note(inout cx: server.Cx, r: http.Request, labels: List[List[u8]]) -> 
             let p = server.at(path.copy(), String.from("tags"))
             let v = sd_CTags(inout cx, d, n, p.copy())
             server.check_length(inout cx, p.copy(), v.len() as i64, -1, 4)
-            input.tags = v
+            input.tags = Some(v)
         }
         None => {}
     }
@@ -566,14 +610,16 @@ fn out_put_note(out: PutNoteOutput) -> http.Response {
     resp
 }
 
-fn err_Forbidden(e: Forbidden) -> http.Response {
+/// The response that answers with a Forbidden, for a refusal made before the service is called.
+pub fn err_Forbidden(e: Forbidden) -> http.Response {
     let mut w = json.writer()
     js_Forbidden(inout w, e)
     let mut resp = server.error(client.RestJson1, 403, "Forbidden", "example.notes#Forbidden", w.out)
     resp
 }
 
-fn err_NoSuchNote(e: NoSuchNote) -> http.Response {
+/// The response that answers with a NoSuchNote, for a refusal made before the service is called.
+pub fn err_NoSuchNote(e: NoSuchNote) -> http.Response {
     let mut w = json.writer()
     js_NoSuchNote(inout w, e)
     let mut resp = server.error(client.RestJson1, 404, "NoSuchNote", "example.notes#NoSuchNote", w.out)

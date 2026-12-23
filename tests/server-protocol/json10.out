@@ -32,9 +32,9 @@ ok   AwsJson10ServiceRespondsWithNoPayload
 ok   AwsJson10NoInputAndOutput
 ok   AwsJson10NoInputAndOutput
 FAIL AwsJson10ServerPopulatesDefaultsWhenMissingInRequestBody: routed elsewhere
-FAIL AwsJson10ServerPopulatesDefaultsInResponseWhenMissingInParams: body is {}
+ok   AwsJson10ServerPopulatesDefaultsInResponseWhenMissingInParams
 FAIL AwsJson10ServerPopulatesNestedDefaultsWhenMissingInRequestBody: routed elsewhere
-FAIL AwsJson10ServerPopulatesNestedDefaultValuesWhenMissingInInResponseParams: body is {"dialog":{"language":"en"},"dialogList":[{},{"farewell":{}},{"language":"it","greeting":"ciao","farewell":{"phrase":"arrivederci"}}],"dialogMap":{"emptyDialog":{},"nonEmptyDialog":{"greeting":"konnichiwa","farewell":{"phrase":"sayonara"}},"partialEmptyDialog":{"language":"en","farewell":{}}}}
+ok   AwsJson10ServerPopulatesNestedDefaultValuesWhenMissingInInResponseParams
 FAIL SDKAppliedContentEncoding_awsJson1_0: routed elsewhere
 FAIL SDKAppendsGzipAndIgnoresHttpProvidedEncoding_awsJson1_0: routed elsewhere
 ok   NonQueryCompatibleAwsJson10ForbidsQueryModeHeader

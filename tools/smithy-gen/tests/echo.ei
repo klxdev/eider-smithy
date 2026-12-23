@@ -23,18 +23,18 @@ pub fn new(cfg: runtime.Config) -> Result[Client, String] {
     Ok(Client(cfg, runtime.Service(String.from("EchoB"), String.from(""), client.RestJson1, String.from("1"), rules, String.from("EchoB"), false)))
 }
 
-pub type EchoInput = { id: String, color: Option[String], params: Map[String, List[String]] }
+pub type EchoInput = { id: String, color: Option[String], params: Option[Map[String, List[String]]] }
 
 pub type ValueShape = | ValueShape_text(v: String) | ValueShape_nothing | ValueShape_Unknown(name: String)
 
 pub type EchoOutput = { value: Option[ValueShape] }
 
-pub type PingInput = { extra: Map[String, String], more: Map[String, List[String]], mode: Option[ValueShape] }
+pub type PingInput = { extra: Option[Map[String, String]], more: Option[Map[String, List[String]]], mode: Option[ValueShape] }
 
 /// A EchoInput with its required members, the others unset.
-pub fn new_echo_input(id: String) -> EchoInput { EchoInput(id, None, Map.deterministic()) }
+pub fn new_echo_input(id: String) -> EchoInput { EchoInput(id, None, None) }
 
-fn zero_EchoInput() -> EchoInput { EchoInput(String.from(""), None, Map.deterministic()) }
+fn zero_EchoInput() -> EchoInput { EchoInput(String.from(""), None, None) }
 
 /// A EchoOutput with its required members, the others unset.
 pub fn new_echo_output() -> EchoOutput { EchoOutput(None) }
@@ -42,9 +42,9 @@ pub fn new_echo_output() -> EchoOutput { EchoOutput(None) }
 fn zero_EchoOutput() -> EchoOutput { EchoOutput(None) }
 
 /// A PingInput with its required members, the others unset.
-pub fn new_ping_input() -> PingInput { PingInput(Map.deterministic(), Map.deterministic(), None) }
+pub fn new_ping_input() -> PingInput { PingInput(None, None, None) }
 
-fn zero_PingInput() -> PingInput { PingInput(Map.deterministic(), Map.deterministic(), None) }
+fn zero_PingInput() -> PingInput { PingInput(None, None, None) }
 
 fn js_CStringList(inout w: json.Writer, v: List[String]) {
     w.begin_array()
@@ -141,9 +141,14 @@ pub fn echo(c: Client, input: EchoInput) -> Result[EchoOutput, client.Error] use
         Some(x) => req.query.push(codec.query_pair(String.from("color"), x.copy()))
         None => {}
     }
-    for (k, x) in input.params.entries() {
+    match input.params {
+        Some(cv) => {
+    for (k, x) in cv.entries() {
         if k == String.from("color") { continue }
         for y in x { req.query.push(codec.query_pair(k.copy(), y.copy())) }
+    }
+        }
+        None => {}
     }
     let resp = runtime.invoke(c.cfg, c.svc, req)?
     let d = match codec.j_parse(resp.body.copy()) {
@@ -160,9 +165,19 @@ pub fn ping(c: Client, input: PingInput) -> Result[(), client.Error] uses net, i
     let mut path = String.from("")
     path.push_str("/ping")
     req.path = path
-    for (k, x) in input.extra.entries() { req.query.push(codec.query_pair(k.copy(), x.copy())) }
-    for (k, x) in input.more.entries() {
+    match input.extra {
+        Some(cv) => {
+    for (k, x) in cv.entries() { req.query.push(codec.query_pair(k.copy(), x.copy())) }
+        }
+        None => {}
+    }
+    match input.more {
+        Some(cv) => {
+    for (k, x) in cv.entries() {
         for y in x { req.query.push(codec.query_pair(k.copy(), y.copy())) }
+    }
+        }
+        None => {}
     }
     let mut w = json.writer()
     js_PingInput(inout w, input)

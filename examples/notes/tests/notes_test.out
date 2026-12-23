@@ -16,3 +16,7 @@ GET /notes?limit=0: 400 ValidationException {"message":"1 validation error detec
 GET /notes?limit=many: 400 SerializationException {"message":"expected an integer in range"}
 GET /notes?limit=1&tag=to%2Ddo: 200  {"notes":[{"id":"a1","title":"first","stars":4,"tags":["work","to-do"],"content":{"text":"hello"}}]}
 DELETE /notes/a1: 404 UnknownOperationException {"message":"no operation matches the request"}
+guarded GET /notes: 401 {"message":"no valid key"}
+guarded GET /notes: 200 {"notes":[]}
+guarded PUT /notes/a1: 403 {"message":"this key only reads"}
+guarded GET /nothing: 404 {"message":"no operation matches the request"}

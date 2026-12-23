@@ -147,7 +147,7 @@ pub fn generate(m: model.Model, tg: Target) -> Result[Module, String] {
         None => prefix.copy()
     }
     let is_s3 = sdk_id == s("S3")
-    let opts = gen.Options(proto.copy(), s("runtime.invoke(c.cfg, c.svc, req)"), true, is_s3)
+    let opts = gen.Options(proto.copy(), s("runtime.invoke(c.cfg, c.svc, req)"), true, is_s3, false)
     let g = gen.new_gen(m, svc_id.copy(), opts)?
     let title = gen.trait_str(g, traits.copy(), "smithy.api#title").unwrap_or(sdk_id.copy())
     let n = gen.op_count(g)
@@ -217,7 +217,7 @@ pub fn plain_client(m: model.Model, service: Option[String], head: List[String])
     if !(proto == s("RestJson1") || proto == s("AwsJson1_0") || proto == s("AwsJson1_1")) {
         return Err(s("plain clients are generated for restJson1 and awsJson1_0/1_1 only"))
     }
-    let g = gen.new_gen(m, svc_id, gen.Options(proto.copy(), s("send(c, req)"), false, false))?
+    let g = gen.new_gen(m, svc_id, gen.Options(proto.copy(), s("send(c, req)"), false, false, false))?
     let mut o = String.from("")
     for l in head {
         o.append(l.copy())

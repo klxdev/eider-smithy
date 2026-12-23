@@ -54,7 +54,7 @@ pub type GetNoteInput = { id: String }
 
 pub type Content = | Content_text(v: String) | Content_items(v: List[String]) | Content_Unknown(name: String)
 
-pub type Note = { id: String, title: String, stars: Option[i32], tags: List[String], content: Option[Content] }
+pub type Note = { id: String, title: String, stars: Option[i32], tags: Option[List[String]], content: Option[Content] }
 
 pub type GetNoteOutput = { note: Note }
 
@@ -62,7 +62,7 @@ pub type ListNotesInput = { tag: Option[String], limit: Option[i32] }
 
 pub type ListNotesOutput = { notes: List[Note] }
 
-pub type PutNoteInput = { id: String, title: String, stars: Option[i32], tags: List[String], content: Option[Content], author: Option[String] }
+pub type PutNoteInput = { id: String, title: String, stars: Option[i32], tags: Option[List[String]], content: Option[Content], author: Option[String] }
 
 pub type PutNoteOutput = { id: String, replaced: Option[bool] }
 
@@ -72,9 +72,9 @@ pub fn new_get_note_input(id: String) -> GetNoteInput { GetNoteInput(id) }
 fn zero_GetNoteInput() -> GetNoteInput { GetNoteInput(String.from("")) }
 
 /// A Note with its required members, the others unset.
-pub fn new_note(id: String, title: String) -> Note { Note(id, title, None, List.new(), None) }
+pub fn new_note(id: String, title: String) -> Note { Note(id, title, None, None, None) }
 
-fn zero_Note() -> Note { Note(String.from(""), String.from(""), None, List.new(), None) }
+fn zero_Note() -> Note { Note(String.from(""), String.from(""), None, None, None) }
 
 /// A GetNoteOutput with its required members, the others unset.
 pub fn new_get_note_output(note: Note) -> GetNoteOutput { GetNoteOutput(note) }
@@ -92,9 +92,9 @@ pub fn new_list_notes_output() -> ListNotesOutput { ListNotesOutput(List.new()) 
 fn zero_ListNotesOutput() -> ListNotesOutput { ListNotesOutput(List.new()) }
 
 /// A PutNoteInput with its required members, the others unset.
-pub fn new_put_note_input(id: String, title: String) -> PutNoteInput { PutNoteInput(id, title, None, List.new(), None, None) }
+pub fn new_put_note_input(id: String, title: String) -> PutNoteInput { PutNoteInput(id, title, None, None, None, None) }
 
-fn zero_PutNoteInput() -> PutNoteInput { PutNoteInput(String.from(""), String.from(""), None, List.new(), None, None) }
+fn zero_PutNoteInput() -> PutNoteInput { PutNoteInput(String.from(""), String.from(""), None, None, None, None) }
 
 /// A PutNoteOutput with its required members, the others unset.
 pub fn new_put_note_output(id: String) -> PutNoteOutput { PutNoteOutput(id, None) }
@@ -162,7 +162,7 @@ fn jd_Note(d: json.Doc, id: u32) -> Note {
         match codec.member(d, id, "id") { Some(n) => codec.j_string(d, n), None => String.from("") },
         match codec.member(d, id, "title") { Some(n) => codec.j_string(d, n), None => String.from("") },
         match codec.member(d, id, "stars") { Some(n) => Some(codec.j_i32(d, n)), None => None },
-        match codec.member(d, id, "tags") { Some(n) => jd_CTags(d, n), None => List.new() },
+        match codec.member(d, id, "tags") { Some(n) => Some(jd_CTags(d, n)), None => None },
         match codec.member(d, id, "content") { Some(n) => Some(jd_Content(d, n)), None => None }
     )
 }
@@ -204,9 +204,12 @@ fn js_PutNoteInput(inout w: json.Writer, v: PutNoteInput) {
         }
         None => {}
     }
-    if v.tags.len() > 0 {
-        w.key(sys.lit("tags"))
-        js_CTags(inout w, v.tags)
+    match v.tags {
+        Some(x) => {
+            w.key(sys.lit("tags"))
+            js_CTags(inout w, x)
+        }
+        None => {}
     }
     match v.content {
         Some(x) => {
