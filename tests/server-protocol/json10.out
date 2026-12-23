@@ -1,0 +1,46 @@
+ok   AwsJson10MustSupportParametersInContentType
+ok   AwsJson10EmptyInputAndEmptyOutput
+ok   AwsJson10EmptyInputAndEmptyOutputSendJsonObject
+FAIL AwsJson10EndpointTrait: routed elsewhere
+FAIL AwsJson10EndpointTraitWithHostLabel: routed elsewhere
+ok   AwsJson10InvalidGreetingError
+ok   AwsJson10ComplexError
+ok   AwsJson10EmptyComplexError
+ok   AwsJson10SerializeStringUnionValue
+ok   AwsJson10SerializeBooleanUnionValue
+ok   AwsJson10SerializeNumberUnionValue
+ok   AwsJson10SerializeBlobUnionValue
+ok   AwsJson10SerializeTimestampUnionValue
+ok   AwsJson10SerializeEnumUnionValue
+ok   AwsJson10SerializeIntEnumUnionValue
+ok   AwsJson10SerializeListUnionValue
+ok   AwsJson10SerializeMapUnionValue
+ok   AwsJson10SerializeStructureUnionValue
+ok   AwsJson10DeserializeStringUnionValue
+ok   AwsJson10DeserializeBooleanUnionValue
+ok   AwsJson10DeserializeNumberUnionValue
+ok   AwsJson10DeserializeBlobUnionValue
+ok   AwsJson10DeserializeTimestampUnionValue
+ok   AwsJson10DeserializeEnumUnionValue
+ok   AwsJson10DeserializeIntEnumUnionValue
+ok   AwsJson10DeserializeListUnionValue
+ok   AwsJson10DeserializeMapUnionValue
+ok   AwsJson10DeserializeStructureUnionValue
+ok   AwsJson10MustAlwaysSendEmptyJsonPayload
+ok   AwsJson10ServiceSupportsNoPayloadForNoInput
+ok   AwsJson10ServiceRespondsWithNoPayload
+ok   AwsJson10NoInputAndOutput
+ok   AwsJson10NoInputAndOutput
+FAIL AwsJson10ServerPopulatesDefaultsWhenMissingInRequestBody: routed elsewhere
+FAIL AwsJson10ServerPopulatesDefaultsInResponseWhenMissingInParams: body is {}
+FAIL AwsJson10ServerPopulatesNestedDefaultsWhenMissingInRequestBody: routed elsewhere
+FAIL AwsJson10ServerPopulatesNestedDefaultValuesWhenMissingInInResponseParams: body is {"dialog":{"language":"en"},"dialogList":[{},{"farewell":{}},{"language":"it","greeting":"ciao","farewell":{"phrase":"arrivederci"}}],"dialogMap":{"emptyDialog":{},"nonEmptyDialog":{"greeting":"konnichiwa","farewell":{"phrase":"sayonara"}},"partialEmptyDialog":{"language":"en","farewell":{}}}}
+FAIL SDKAppliedContentEncoding_awsJson1_0: routed elsewhere
+FAIL SDKAppendsGzipAndIgnoresHttpProvidedEncoding_awsJson1_0: routed elsewhere
+ok   NonQueryCompatibleAwsJson10ForbidsQueryModeHeader
+skip AwsJson10SupportsNaNFloatInputs: NaN (never equal to itself)
+ok   AwsJson10SupportsInfinityFloatInputs
+ok   AwsJson10SupportsNegativeInfinityFloatInputs
+skip AwsJson10SupportsNaNFloatInputs: NaN (never equal to itself)
+ok   AwsJson10SupportsInfinityFloatInputs
+ok   AwsJson10SupportsNegativeInfinityFloatInputs

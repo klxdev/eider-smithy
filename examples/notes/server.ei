@@ -337,10 +337,11 @@ pub fn handler[S: NotesService](s: S) -> http.Handler uses net, io, clock, threa
     |r: http.Request| -> http.Response { dispatch(s, r) }
 }
 
-fn dispatch[S: NotesService](s: S, r: http.Request) -> http.Response uses net, io, clock, threads, fs {
-    let mut best: i64 = -1
-    let mut op = -1
+/// The operation a request is for (its number here; -1: none) and the path's labels.
+fn find(r: http.Request) -> (i32, List[List[u8]]) {
+    let mut op: i32 = -1
     let mut labels: List[List[u8]] = List.new()
+    let mut best: i64 = -1
     match server.route(r.copy(), "GET", "/notes/{{id}}") {
         Some(m) => {
             if m.score > best {
@@ -371,6 +372,11 @@ fn dispatch[S: NotesService](s: S, r: http.Request) -> http.Response uses net, i
         }
         None => {}
     }
+    (op, labels)
+}
+
+fn dispatch[S: NotesService](s: S, r: http.Request) -> http.Response uses net, io, clock, threads, fs {
+    let (op, labels) = find(r.copy())
     if op == 0 { return serve_get_note(s, r, labels) }
     if op == 1 { return serve_list_notes(s, r, labels) }
     if op == 2 { return serve_put_note(s, r, labels) }

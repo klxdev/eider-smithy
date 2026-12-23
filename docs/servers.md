@@ -53,3 +53,26 @@ One attempt per call, no signing. For AWS services use eider-aws.
 `@endpoint` host prefixes on the server, rpcv2Cbor and the XML protocols. A `@pattern` that
 `std.regex` can't compile is not enforced. A member of a list or map that is `null` in a
 `@sparse` one is dropped.
+
+## Smithy's protocol tests
+
+`sh scripts/server-protocol.sh` runs the server side of Smithy's `httpRequestTests` and
+`httpResponseTests` against generated servers. `tests/server-protocol/*.out` lists every
+case. Passing, failing, skipped: awsJson1_0 36/8/2, awsJson1_1 88/7/7, restJson1 197/12/15.
+
+The failures, by cause:
+
+| Cases | Cause |
+|---|---|
+| `*Defaults*` | `@default` values are not filled in, in requests or responses |
+| `RestJsonListsEmpty` | an optional list or map that is empty is left out of the body (the generated types can't tell it from an absent one) |
+| `RestJsonIgnoreQueryParamsInResponse` | an `@httpQuery` member of an output is left out of the body instead of written to it |
+| `RestJsonHttpEmptyPrefixHeadersResponseServer` | with an empty `@httpPrefixHeaders` prefix, a map entry is sent beside the header a member binds, not replaced by it |
+| `RestJsonHttpWithEmptyStructurePayload`, `...WithHeadersButNoPayload` | a `{}` body reads as a present, empty structure payload; the two cases want different things for it |
+| `AwsJson11*Error` | `__type` is the full shape id; these cases expect the short name |
+| `AwsJson10EndpointTrait*`, the awsJson `SDKApp*` and request `*Defaults*` cases | the request has no `X-Amz-Target`, so it can't be routed |
+| `SDKApp*_restJson1` | written for clients: the case gives no compressed body to read |
+| `AwsJson11IntEnums`, `parses_the_request_id_from_the_response`, `RestJsonHttpPayloadWithUnsetUnion` | the response case expects a request header, a request id, or `Content-Length`, which the handler's response doesn't carry (the HTTP server adds `Content-Length`) |
+
+Skipped cases hold a NaN, which never equals itself, or a `null` in a list, map or member,
+which the generated types don't keep.

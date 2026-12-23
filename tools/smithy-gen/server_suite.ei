@@ -1,0 +1,293 @@
+//! smithy_gen.server_suite: Smithy's protocol tests, server cases, for a generated server:
+//! the server module itself with the cases appended, so that they call its routing, readers
+//! and writers directly. A request case must reach its operation and read as the case's
+//! params; a response case's params must be written as the case's response.
+
+import core.sys
+import std.bytes
+import json
+import smithy.model
+import smithy_gen.gen
+import smithy_gen.server
+import smithy_gen.suite
+
+fn s(x: str) -> String { String.from(x) }
+
+/// What the appended cases are written with.
+fn prelude() -> List[str] {
+    List[
+        r#"fn t_inf() -> f64 { codec.parse_f64(sys.lit("Infinity")) }"#,
+        r#"fn t_neg_inf() -> f64 { codec.parse_f64(sys.lit("-Infinity")) }"#,
+        r#""#,
+        r#"fn t_say(id: str, why: String) uses io {"#,
+        r#"    if why.is_empty() { print("ok   {id}") } else { print("FAIL {id}: {why}") }"#,
+        r#"}"#,
+        r#""#,
+        r#"fn t_json_same(a: List[u8], b: List[u8]) -> bool {"#,
+        r#"    let x = match json.parse(a.copy()) { Ok(d) => d, Err(_) => return bytes.eq(a, b) }"#,
+        r#"    let y = match json.parse(b.copy()) { Ok(d) => d, Err(_) => return false }"#,
+        r#"    let mut d = x.copy()"#,
+        r#"    let other = model.copy_node(y, y.root, inout d)"#,
+        r#"    model.same(d, x.root, other)"#,
+        r#"}"#,
+        r#""#,
+        r#"fn t_response(r: http.Response, status: i32, hs: List[(String, String)], forbid: List[String], body: Option[List[u8]], as_json: bool) -> String {"#,
+        r#"    if r.status != status { return "status {r.status}, not {status}" }"#,
+        r#"    for (k, v) in hs {"#,
+        r#"        let got = http.find(r.headers, k.bytes()).unwrap_or(sys.lit("(absent)"))"#,
+        r#"        if !bytes.eq(got, v.bytes()) { return "header {k} differs" }"#,
+        r#"    }"#,
+        r#"    for k in forbid {"#,
+        r#"        if http.find(r.headers, k.bytes()).is_some() { return "header {k} is present" }"#,
+        r#"    }"#,
+        r#"    match body {"#,
+        r#"        Some(want) => {"#,
+        r#"            let same = if as_json && want.len() > 0 { t_json_same(want.copy(), r.body.copy()) } else { bytes.eq(want.copy(), r.body.copy()) }"#,
+        r#"            if !same {"#,
+        r#"                let got = String.from_bytes(r.body.copy()).unwrap_or(String.from("(bytes)"))"#,
+        r#"                return "body is {got}""#,
+        r#"            }"#,
+        r#"        }"#,
+        r#"        None => {}"#,
+        r#"    }"#,
+        r#"    String.from("")"#,
+        r#"}"#
+    ]
+}
+
+fn strings(xs: List[String]) -> String {
+    if xs.len() == 0 { return s("List.new()") }
+    let mut items: List[String] = List.new()
+    for x in xs {
+        let l = suite.lit(x.copy())
+        items.push("String.from({l})")
+    }
+    let body = suite.join(items, ", ")
+    "List[{body}]"
+}
+
+/// A value as the appended code names it: the module's own types, no `svc.` or `check.`.
+fn local_names(x: String) -> String {
+    let b = x.bytes()
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    let mut quoted = false
+    while i < b.len() {
+        let c = b[i]
+        if quoted {
+            if c == 92 {
+                out.push(c)
+                i += 1
+                out.push(b[i])
+                i += 1
+                continue
+            }
+            if c == 34 { quoted = false }
+        } else if c == 34 {
+            quoted = true
+        } else if bytes.starts_with(bytes.slice(b, i, b.len()), sys.lit("svc.")) {
+            i += 4
+            continue
+        } else if bytes.starts_with(bytes.slice(b, i, b.len()), sys.lit("check.")) {
+            bytes.append(inout out, sys.lit("t_"))
+            i += 6
+            continue
+        }
+        out.push(c)
+        i += 1
+    }
+    String.from_bytes(out).unwrap_or(String.from(""))
+}
+
+fn build(g: gen.Gen, inout c: suite.Cases, sid: String, node: Option[u32]) -> Result[String, String] {
+    match node {
+        Some(n) => suite.value(g, inout c, sid, n)
+        None => suite.struct_value(g, inout c, sid, None)
+    }
+}
+
+fn server_cases(g: gen.Gen, sid: String, id: str, protocol: String) -> List[u32] {
+    let d = g.m.doc
+    let mut out: List[u32] = List.new()
+    match model.trait_of(suite.traits_of(g, sid), id) {
+        Some(a) => {
+            for i in 0..json.len(d, a) {
+                let case = json.at(d, a, i).unwrap()
+                let to = suite.text_of(d, case, "appliesTo")
+                if suite.text_of(d, case, "protocol") == protocol && (to.is_empty() || to == s("server")) { out.push(case) }
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+fn request_case(g: gen.Gen, inout c: suite.Cases, i: usize, op: usize, oid: String, case: u32) -> Result[String, String] {
+    let d = g.m.doc
+    let id = suite.lit(suite.text_of(d, case, "id"))
+    let method = suite.lit(suite.text_of(d, case, "method"))
+    let mut target = suite.text_of(d, case, "uri")
+    let query = suite.list_of(d, case, "queryParams")
+    if query.len() > 0 {
+        target.push_str("?")
+        target.append(suite.join(query, "&"))
+    }
+    let tl = suite.lit(target)
+    let body = suite.lit(suite.text_of(d, case, "body"))
+    let mut o = String.from("")
+    o.append("fn case_{i}() uses io {{\n")
+    o.append("    let mut r = http.request({method}, sys.lit({tl}))\n")
+    for (k, v) in suite.headers_of(d, case) {
+        let kl = suite.lit(k)
+        let vl = suite.lit(v)
+        o.append("    r.headers.push(http.Header(sys.lit({kl}), sys.lit({vl})))\n")
+    }
+    o.append("    r.body = sys.lit({body})\n")
+    o.push_str("    let (op, labels) = find(r.copy())\n")
+    o.append("    if op != {op} {{\n        t_say({id}, String.from(\"routed elsewhere\"))\n        return\n    }}\n")
+    let inp = gen.io_target(g, oid.copy(), "input")
+    if inp.is_empty() {
+        o.append("    t_say({id}, String.from(\"\"))\n}}")
+        return Ok(o)
+    }
+    let want = local_names(build(g, inout c, inp.copy(), suite.params(d, case))?)
+    let fname = gen.snake(gen.local(oid))
+    o.push_str("    let mut cx = server.cx()\n")
+    o.append("    let got = in_{fname}(inout cx, r, labels)\n")
+    o.append("    match cx.bad {{\n        Some(why) => {{\n            t_say({id}, why)\n            return\n        }}\n        None => {{}}\n    }}\n")
+    o.append("    for f in cx.fails {{\n        t_say({id}, f.message.copy())\n        return\n    }}\n")
+    o.append("    let want = {want}\n")
+    let mut diffs: List[String] = List.new()
+    for mem in gen.members(g, inp) {
+        let f = gen.snake(mem.name.copy())
+        diffs.push("    if got.{f} != want.{f} {{ why.push_str(\" {mem.name}\") }}\n")
+    }
+    o.push_str("    let mut why = String.from(\"\")\n    if got != want {{\n        why.push_str(\"read differently:\")\n    }}\n")
+    for x in diffs { o.append(x.copy()) }
+    o.append("    t_say({id}, why)\n}}")
+    Ok(o)
+}
+
+fn response_case(g: gen.Gen, inout c: suite.Cases, i: usize, oid: String, case: u32, error: Option[String]) -> Result[String, String] {
+    let d = g.m.doc
+    let id = suite.lit(suite.text_of(d, case, "id"))
+    let code = match json.field(d, case, "code") {
+        Some(n) => suite.int_text(d, n)?
+        None => s("0")
+    }
+    let mut call = String.from("")
+    match error {
+        Some(eid) => {
+            let v = local_names(build(g, inout c, eid.copy(), suite.params(d, case))?)
+            let ty = gen.type_name(g, eid)
+            call = "err_{ty}({v})"
+        }
+        None => {
+            let fname = gen.snake(gen.local(oid.copy()))
+            let out = gen.io_target(g, oid, "output")
+            if out.is_empty() {
+                call = "out_{fname}()"
+            } else {
+                let v = local_names(build(g, inout c, out, suite.params(d, case))?)
+                call = "out_{fname}({v})"
+            }
+        }
+    }
+    let mut hs: List[String] = List.new()
+    for (k, v) in suite.headers_of(d, case) {
+        let kl = suite.lit(k)
+        let vl = suite.lit(v)
+        hs.push("(String.from({kl}), String.from({vl}))")
+    }
+    let hl = if hs.len() > 0 {
+        let h = suite.join(hs, ", ")
+        "List[{h}]"
+    } else {
+        s("List.new()")
+    }
+    let forbid = strings(suite.list_of(d, case, "forbidHeaders"))
+    let body = match json.field(d, case, "body") {
+        Some(b) => {
+            let t = suite.lit(gen.str_node(d, b).unwrap_or(String.from("")))
+            "Some(sys.lit({t}))"
+        }
+        None => s("None")
+    }
+    let mt = suite.text_of(d, case, "bodyMediaType")
+    let as_json = if mt == s("application/json") { "true" } else { "false" }
+    Ok("fn case_{i}() uses io {{\n    let resp = {call}\n    t_say({id}, t_response(resp, {code}, {hl}, {forbid}, {body}, {as_json}))\n}}")
+}
+
+/// The test program: its text (a whole program) and the number of cases.
+pub type Program = { text: String, cases: usize, skipped: usize }
+
+/// The server cases of `protocol` (a trait id) for the generated module `m`.
+pub fn program(m: server.Module, protocol: String) -> Program {
+    let g = m.gen.copy()
+    let mut c = suite.no_cases()
+    let mut fns: List[String] = List.new()
+    let mut calls: List[String] = List.new()
+    let mut skipped: usize = 0
+    let mut n: usize = 0
+    let mut todo: List[(bool, usize, String, u32, Option[String])] = List.new()
+    let mut op: usize = 0
+    let mut raised: Map[String, String] = Map.new()
+    for oid in g.ops {
+        for case in server_cases(g, oid.copy(), "smithy.test#httpRequestTests", protocol.copy()) { todo.push((true, op, oid.copy(), case, None)) }
+        for case in server_cases(g, oid.copy(), "smithy.test#httpResponseTests", protocol.copy()) { todo.push((false, op, oid.copy(), case, None)) }
+        let mut es = suite.errors_of(g, oid.copy())
+        for e in suite.errors_of(g, g.svc_id.copy()) { es.push(e.copy()) }
+        for e in es {
+            if !raised.contains(e.copy()) {
+                raised.insert(e.copy(), oid.copy())
+                for case in server_cases(g, e.copy(), "smithy.test#httpResponseTests", protocol.copy()) {
+                    todo.push((false, op, oid.copy(), case, Some(e.copy())))
+                }
+            }
+        }
+        op += 1
+    }
+    for (request, k, oid, case, error) in todo {
+        let built = if request { request_case(g, inout c, n, k, oid, case) } else { response_case(g, inout c, n, oid, case, error) }
+        match built {
+            Ok(text) => {
+                fns.push(text)
+                calls.push("    case_{n}()")
+            }
+            Err(why) => {
+                let id = suite.text_of(g.m.doc, case, "id")
+                let line = suite.lit("skip {id}: {why}")
+                calls.push("    print({line})")
+                skipped += 1
+            }
+        }
+        n += 1
+    }
+    let mut o = m.text.copy()
+    let mut head: List[u8] = o.bytes()
+    let at = bytes.find(head.copy(), sys.lit("import smithy.server\n"), 0).unwrap_or(0)
+    let mut with: List[u8] = bytes.slice(head.copy(), 0, at)
+    bytes.append(inout with, sys.lit("import smithy.model\n"))
+    bytes.append(inout with, bytes.slice(head.copy(), at, head.len()))
+    let mut text = String.from_bytes(with).unwrap_or(String.from(""))
+    for line in prelude() {
+        text.push_str(line)
+        text.push_str("\n")
+    }
+    text.push_str("\n")
+    for f in c.fns {
+        text.append(local_names(f.copy()))
+        text.push_str("\n\n")
+    }
+    for f in fns {
+        text.append(f.copy())
+        text.push_str("\n\n")
+    }
+    text.push_str(r"fn main() uses io {" "\n")
+    for l in calls {
+        text.append(l.copy())
+        text.push_str("\n")
+    }
+    text.push_str(r"}" "\n")
+    Program(text, n, skipped)
+}

@@ -1,0 +1,224 @@
+ok   RestJsonAllQueryStringTypes
+ok   RestJsonQueryStringMap
+ok   RestJsonQueryStringEscaping
+skip RestJsonSupportsNaNFloatQueryValues: NaN (never equal to itself)
+ok   RestJsonSupportsInfinityFloatQueryValues
+ok   RestJsonSupportsNegativeInfinityFloatQueryValues
+ok   RestJsonZeroAndFalseQueryValues
+ok   RestJsonConstantAndVariableQueryStringMissingOneValue
+ok   RestJsonConstantAndVariableQueryStringAllValues
+ok   RestJsonConstantQueryString
+ok   RestJsonMustSupportParametersInContentType
+ok   DocumentTypeInputWithObject
+ok   DocumentInputWithString
+ok   DocumentInputWithNumber
+ok   DocumentInputWithBoolean
+ok   DocumentInputWithList
+ok   DocumentOutput
+ok   DocumentOutputString
+ok   DocumentOutputNumber
+ok   DocumentOutputBoolean
+ok   DocumentOutputArray
+ok   DocumentTypeAsMapValueInput
+ok   DocumentTypeAsMapValueOutput
+ok   DocumentTypeAsPayloadInput
+ok   DocumentTypeAsPayloadInputString
+ok   DocumentTypeAsPayloadOutput
+ok   DocumentTypeAsPayloadOutputString
+ok   RestJsonEmptyInputAndEmptyOutput
+ok   RestJsonEmptyInputAndEmptyOutputWithJson
+ok   RestJsonEmptyInputAndEmptyOutput
+ok   RestJsonEndpointTrait
+ok   RestJsonEndpointTraitWithHostLabel
+ok   RestJsonGreetingWithErrors
+ok   RestJsonInvalidGreetingError
+ok   RestJsonComplexErrorWithNoMessage
+ok   RestJsonEmptyComplexErrorWithNoMessage
+ok   RestJsonHttpChecksumRequired
+ok   RestJsonHttpEmptyPrefixHeadersRequestServer
+FAIL RestJsonHttpEmptyPrefixHeadersResponseServer: header hello differs
+ok   RestJsonEnumPayloadRequest
+ok   RestJsonEnumPayloadResponse
+ok   RestJsonHttpPayloadTraitsWithBlob
+ok   RestJsonHttpPayloadTraitsWithNoBlobBody
+ok   RestJsonHttpPayloadTraitsWithBlobAcceptsAllContentTypes
+ok   RestJsonHttpPayloadTraitsWithBlobAcceptsNoContentType
+ok   RestJsonHttpPayloadTraitsWithBlobAcceptsAllAccepts
+ok   RestJsonHttpPayloadTraitsWithBlob
+ok   RestJsonHttpPayloadTraitsWithNoBlobBody
+ok   RestJsonHttpPayloadTraitsWithMediaTypeWithBlob
+ok   RestJsonHttpPayloadTraitsWithMediaTypeWithBlob
+ok   RestJsonHttpPayloadWithStructure
+ok   RestJsonHttpPayloadWithStructure
+skip RestJsonHttpPayloadWithStructureAndEmptyResponseBody: a null member
+ok   RestJsonHttpPayloadWithUnion
+ok   RestJsonHttpPayloadWithUnsetUnion
+ok   RestJsonHttpPayloadWithUnion
+FAIL RestJsonHttpPayloadWithUnsetUnion: header Content-Length differs
+ok   RestJsonHttpPrefixHeadersArePresent
+ok   RestJsonHttpPrefixHeadersArePresent
+ok   HttpPrefixHeadersResponse
+skip RestJsonSupportsNaNFloatLabels: NaN (never equal to itself)
+ok   RestJsonSupportsInfinityFloatLabels
+ok   RestJsonSupportsNegativeInfinityFloatLabels
+ok   RestJsonHttpRequestWithGreedyLabelInPath
+ok   RestJsonInputWithHeadersAndAllParams
+ok   RestJsonHttpRequestLabelEscaping
+ok   RestJsonHttpRequestWithLabelsAndTimestampFormat
+ok   RestJsonToleratesRegexCharsInSegments
+ok   RestJsonHttpResponseCode
+ok   RestJsonHttpResponseCodeDefaultsToModeledCode
+ok   RestJsonStringPayloadRequest
+ok   RestJsonStringPayloadResponse
+FAIL RestJsonIgnoreQueryParamsInResponse: body is {}
+ok   RestJsonInputAndOutputWithStringHeaders
+ok   RestJsonInputAndOutputWithQuotedStringHeaders
+ok   RestJsonInputAndOutputWithNumericHeaders
+ok   RestJsonInputAndOutputWithBooleanHeaders
+ok   RestJsonInputAndOutputWithTimestampHeaders
+ok   RestJsonInputAndOutputWithEnumHeaders
+ok   RestJsonInputAndOutputWithIntEnumHeaders
+skip RestJsonSupportsNaNFloatHeaderInputs: NaN (never equal to itself)
+ok   RestJsonSupportsInfinityFloatHeaderInputs
+ok   RestJsonSupportsNegativeInfinityFloatHeaderInputs
+ok   RestJsonInputAndOutputWithStringHeaders
+ok   RestJsonInputAndOutputWithQuotedStringHeaders
+ok   RestJsonInputAndOutputWithNumericHeaders
+ok   RestJsonInputAndOutputWithBooleanHeaders
+ok   RestJsonInputAndOutputWithTimestampHeaders
+ok   RestJsonInputAndOutputWithEnumHeaders
+ok   RestJsonInputAndOutputWithIntEnumHeaders
+skip RestJsonSupportsNaNFloatHeaderOutputs: NaN (never equal to itself)
+ok   RestJsonSupportsInfinityFloatHeaderOutputs
+ok   RestJsonSupportsNegativeInfinityFloatHeaderOutputs
+ok   RestJsonJsonBlobs
+ok   RestJsonJsonBlobs
+ok   RestJsonJsonEnums
+ok   RestJsonJsonEnums
+ok   RestJsonJsonIntEnums
+ok   RestJsonJsonIntEnums
+ok   RestJsonLists
+ok   RestJsonListsEmpty
+ok   RestJsonLists
+FAIL RestJsonListsEmpty: body is {}
+ok   RestJsonJsonMaps
+ok   RestJsonSerializesZeroValuesInMaps
+ok   RestJsonSerializesDenseSetMap
+ok   RestJsonJsonMaps
+ok   RestJsonDeserializesZeroValuesInMaps
+ok   RestJsonDeserializesDenseSetMap
+ok   RestJsonJsonTimestamps
+ok   RestJsonJsonTimestampsWithDateTimeFormat
+ok   RestJsonJsonTimestampsWithDateTimeOnTargetFormat
+ok   RestJsonJsonTimestampsWithEpochSecondsFormat
+ok   RestJsonJsonTimestampsWithEpochSecondsOnTargetFormat
+ok   RestJsonJsonTimestampsWithHttpDateFormat
+ok   RestJsonJsonTimestampsWithHttpDateOnTargetFormat
+ok   RestJsonJsonTimestamps
+ok   RestJsonJsonTimestampsWithDateTimeFormat
+ok   RestJsonJsonTimestampsWithDateTimeOnTargetFormat
+ok   RestJsonJsonTimestampsWithEpochSecondsFormat
+ok   RestJsonJsonTimestampsWithEpochSecondsOnTargetFormat
+ok   RestJsonJsonTimestampsWithHttpDateFormat
+ok   RestJsonJsonTimestampsWithHttpDateOnTargetFormat
+ok   RestJsonSerializeStringUnionValue
+ok   RestJsonSerializeBooleanUnionValue
+ok   RestJsonSerializeNumberUnionValue
+ok   RestJsonSerializeBlobUnionValue
+ok   RestJsonSerializeTimestampUnionValue
+ok   RestJsonSerializeEnumUnionValue
+ok   RestJsonSerializeListUnionValue
+ok   RestJsonSerializeMapUnionValue
+ok   RestJsonSerializeStructureUnionValue
+ok   RestJsonSerializeRenamedStructureUnionValue
+ok   RestJsonSerializeNestedUnionValue
+ok   RestJsonDeserializeStringUnionValue
+ok   RestJsonDeserializeBooleanUnionValue
+ok   RestJsonDeserializeNumberUnionValue
+ok   RestJsonDeserializeBlobUnionValue
+ok   RestJsonDeserializeTimestampUnionValue
+ok   RestJsonDeserializeEnumUnionValue
+ok   RestJsonDeserializeListUnionValue
+ok   RestJsonDeserializeMapUnionValue
+ok   RestJsonDeserializeStructureUnionValue
+ok   RestJsonDeserializeNestedUnionValue
+ok   MediaTypeHeaderInputBase64
+ok   MediaTypeHeaderOutputBase64
+ok   RestJsonNoInputAndNoOutput
+ok   RestJsonNoInputAllowsAccept
+ok   RestJsonNoInputAndNoOutput
+ok   RestJsonNoInputAndOutput
+ok   RestJsonNoInputAndOutputAllowsAccept
+ok   RestJsonNoInputAndOutputWithJson
+skip RestJsonNullAndEmptyHeaders: a null member
+ok   RestJsonSerializesEmptyQueryValue
+ok   RestJsonServersAcceptStaticQueryParamAsEmptyString
+ok   RestJsonOmitsEmptyListQueryValues
+FAIL RestJsonServerPopulatesDefaultsWhenMissingInRequestBody: read differently: defaults topLevelDefault otherTopLevelDefault
+FAIL RestJsonServerPopulatesDefaultsInResponseWhenMissingInParams: body is {}
+FAIL RestJsonServerPopulatesNestedDefaultsWhenMissingInRequestBody: read differently: topLevel
+FAIL RestJsonServerPopulatesNestedDefaultValuesWhenMissingInInResponseParams: body is {"dialog":{"language":"en"},"dialogList":[{},{"farewell":{}},{"language":"it","greeting":"ciao","farewell":{"phrase":"arrivederci"}}],"dialogMap":{"emptyDialog":{},"nonEmptyDialog":{"greeting":"konnichiwa","farewell":{"phrase":"sayonara"}},"partialEmptyDialog":{"language":"en","farewell":{}}}}
+ok   RestJsonInputUnionWithUnitMember
+ok   RestJsonOutputUnionWithUnitMember
+ok   PostUnionWithJsonNameRequest1
+ok   PostUnionWithJsonNameRequest2
+ok   PostUnionWithJsonNameRequest3
+ok   PostUnionWithJsonNameResponse1
+ok   PostUnionWithJsonNameResponse2
+ok   PostUnionWithJsonNameResponse3
+FAIL SDKAppliedContentEncoding_restJson1: read differently: encoding data
+FAIL SDKAppendedGzipAfterProvidedEncoding_restJson1: read differently: encoding data
+ok   RestJsonServersQueryParamsStringListMap
+ok   RestJsonServersPutAllQueryParamsInMap
+ok   RestJsonRecursiveShapes
+ok   RestJsonRecursiveShapes
+ok   RestJsonHttpResponseCodeNotSetFallsBackToHttpCode
+ok   RestJsonHttpResponseCodeRequired
+ok   RestJsonSimpleScalarProperties
+ok   RestJsonServersDontSerializeNullStructureValues
+skip RestJsonSupportsNaNFloatInputs: NaN (never equal to itself)
+ok   RestJsonSupportsInfinityFloatInputs
+ok   RestJsonSupportsNegativeInfinityFloatInputs
+ok   RestJsonSimpleScalarProperties
+skip RestJsonServersDontSerializeNullStructureValues: a null member
+skip RestJsonSupportsNaNFloatInputs: NaN (never equal to itself)
+ok   RestJsonSupportsInfinityFloatInputs
+ok   RestJsonSupportsNegativeInfinityFloatInputs
+skip RestJsonSparseListsSerializeNull: a null value
+skip RestJsonSparseListsSerializeNull: a null value
+ok   RestJsonSparseJsonMaps
+skip RestJsonSerializesSparseNullMapValues: a null value
+ok   RestJsonSerializesZeroValuesInSparseMaps
+ok   RestJsonSerializesSparseSetMap
+skip RestJsonSerializesSparseSetMapAndRetainsNull: a null value
+ok   RestJsonSparseJsonMaps
+skip RestJsonDeserializesSparseNullMapValues: a null value
+ok   RestJsonDeserializesZeroValuesInSparseMaps
+ok   RestJsonDeserializesSparseSetMap
+skip RestJsonDeserializesSparseSetMapAndRetainsNull: a null value
+ok   RestJsonStreamingTraitsWithBlob
+ok   RestJsonStreamingTraitsWithNoBlobBody
+ok   RestJsonStreamingTraitsWithBlob
+ok   RestJsonStreamingTraitsWithNoBlobBody
+ok   RestJsonStreamingTraitsRequireLengthWithBlob
+ok   RestJsonStreamingTraitsRequireLengthWithNoBlobBody
+ok   RestJsonStreamingTraitsWithMediaTypeWithBlob
+ok   RestJsonStreamingTraitsWithMediaTypeWithBlob
+ok   RestJsonTestBodyStructure
+ok   RestJsonHttpWithEmptyBody
+ok   RestJsonHttpGetWithNoInput
+ok   RestJsonHttpGetWithNoModeledBody
+ok   RestJsonHttpGetWithHeaderMemberNoModeledBody
+ok   RestJsonHttpWithEmptyBlobPayload
+ok   RestJsonTestPayloadBlob
+FAIL RestJsonHttpWithEmptyStructurePayload: read differently: payloadConfig
+ok   RestJsonTestPayloadStructure
+FAIL RestJsonHttpWithHeadersButNoPayload: read differently: payloadConfig
+ok   RestJsonHttpPostWithNoInput
+ok   RestJsonHttpPostWithNoModeledBody
+ok   RestJsonHttpWithPostHeaderMemberNoModeledBody
+ok   RestJsonTimestampFormatHeaders
+ok   RestJsonTimestampFormatHeaders
+ok   RestJsonUnitInputAndOutput
+ok   RestJsonUnitInputAllowsAccept
+ok   RestJsonUnitInputAndOutputNoOutput

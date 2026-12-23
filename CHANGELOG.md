@@ -20,6 +20,8 @@ Needs Eider 0.10.3 or newer (`smithy.rules` uses `std.regex`).
   `smithy.server`): a trait per service and an `http.Handler` that checks the constraint
   traits and answers Smithy's validation errors; `smithy-gen client` for services that are
   not AWS's; `examples/notes` and `docs/servers.md` (#6).
+  Smithy's server protocol tests run with `scripts/server-protocol.sh`; what does not pass
+  is listed in `docs/servers.md`.
 - `smithy-gen` (`tools/smithy-gen/`): the code generator as an Eider program, a port of
   eider-aws's `scripts/codegen.py` that writes the same modules byte for byte for the 11
   services eider-aws ships (`scripts/gen-check.sh`), from JSON AST or `.smithy` models (#3).

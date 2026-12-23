@@ -10,7 +10,7 @@ import json
 import smithy.model
 import smithy_gen.gen
 
-pub type Module = { text: String, ops: usize }
+pub type Module = { text: String, ops: usize, gen: gen.Gen }
 
 fn s(x: str) -> String { String.from(x) }
 fn is(a: String, b: str) -> bool { a == String.from(b) }
@@ -397,7 +397,7 @@ fn media(g: gen.Gen, sid: String, output: bool) -> String {
 }
 
 /// Reads a list from texts `items` (header or query values) into the member.
-fn from_texts(g: gen.Gen, inout o: String, inp: String, mem: model.Member, items: str, ind: i32) {
+fn from_texts(g: gen.Gen, inout o: String, inp: String, mem: model.Member, items: str, default_ts: str, ind: i32) {
     let pad = gen.pad(ind)
     let et = gen.part(g, mem.target.copy(), "member")
     let ty = gen.ety(g, et.target.copy())
@@ -408,7 +408,7 @@ fn from_texts(g: gen.Gen, inout o: String, inp: String, mem: model.Member, items
     w(inout o, "")
     ws(inout o, "{pad}for x in {items} {{")
     ws(inout o, "{pad}    let ip = server.item(p.copy(), list.len() as u32)")
-    let val = parse(g, s("x"), et.target.copy(), et.traits.copy(), "date-time")
+    let val = parse(g, s("x"), et.target.copy(), et.traits.copy(), default_ts)
     ws(inout o, "{pad}    let v = {val}")
     checks(g, inout o, "v", "ip", et.target.copy(), et.traits.copy(), ind + 1)
     ws(inout o, "{pad}    list.push(v)")
@@ -481,7 +481,7 @@ fn emit_input(g: gen.Gen, inout o: String, oid: String, fname: String, inp: Stri
                 ws(inout o, "        let vs = server.query_all(q.copy(), {qn})")
                 w(inout o, r#"        if vs.len() > 0 {"#)
                 if is(k.copy(), "list") {
-                    from_texts(g, inout o, inp.copy(), mem.copy(), "vs", 3)
+                    from_texts(g, inout o, inp.copy(), mem.copy(), "vs", "date-time", 3)
                 } else {
                     from_one(g, inout o, inp.copy(), mem.copy(), s("vs[0].copy()"), "date-time", 3)
                 }
@@ -504,7 +504,7 @@ fn emit_input(g: gen.Gen, inout o: String, oid: String, fname: String, inp: Stri
                     let split = if gen.is_http_date_list(g, gen.part(g, t.copy(), "member")) { "codec.split_http_dates" } else { "codec.split_header" }
                     w(inout o, "            let mut parts: List[List[u8]] = List.new()")
                     ws(inout o, "            for one in {split}(h.copy()) {{ parts.push(one.bytes()) }}")
-                    from_texts(g, inout o, inp.copy(), mem.copy(), "parts", 3)
+                    from_texts(g, inout o, inp.copy(), mem.copy(), "parts", "http-date", 3)
                 } else {
                     from_one(g, inout o, inp.copy(), mem.copy(), s("h.copy()"), "http-date", 3)
                 }
@@ -558,7 +558,7 @@ fn emit_input(g: gen.Gen, inout o: String, oid: String, fname: String, inp: Stri
                     w(inout o, "        let v = r.body.copy()")
                     w(inout o, "        let p = server.at(path.copy(), String.from(\"body\"))")
                 } else if is(k.copy(), "document") {
-                    w(inout o, "        let d = server.body_doc(inout cx, r.body.copy())")
+                    w(inout o, "        let d = server.value_doc(inout cx, r.body.copy())")
                     w(inout o, "        let v = codec.j_raw(d, d.root)")
                     w(inout o, "        let p = server.at(path.copy(), String.from(\"body\"))")
                 } else {
@@ -631,7 +631,7 @@ fn emit_headers(g: gen.Gen, inout o: String, sid: String, var: str) {
         if has(tr.copy(), "smithy.api#httpResponseCode") {
             if mode == gen.OPT {
                 ws(inout o, "    match {fld} {{")
-                w(inout o, "        Some(x) => resp.status = x")
+                w(inout o, r#"        Some(x) => { resp.status = x }"#)
                 w(inout o, r#"        None => {}"#)
                 w(inout o, r#"    }"#)
             } else {
@@ -648,7 +648,7 @@ fn emit_output(g: gen.Gen, inout o: String, fname: String, out: String, code: St
     ws(inout o, "    let mut resp = server.response({code})")
     if !rest(g) {
         if out.is_empty() {
-            ws(inout o, "    server.put_json(inout resp, {p}, sys.lit(\"{{}}\"))")
+            ws(inout o, "    server.put_json(inout resp, {p}, List.new())")
         } else {
             w(inout o, "    let mut w = json.writer()")
             ws(inout o, "    js_{gen.type_name(g, out.copy())}(inout w, out)")
@@ -691,8 +691,8 @@ fn emit_output(g: gen.Gen, inout o: String, fname: String, out: String, code: St
                     w(inout o, "    let mut w = json.writer()")
                     ws(inout o, "    js_{gen.type_name(g, out.copy())}(inout w, out)")
                     ws(inout o, "    server.put_json(inout resp, {p}, w.out)")
-                } else if gen.members(g, out.copy()).len() == 0 {
-                    ws(inout o, "    server.put_json(inout resp, {p}, sys.lit(\"{{}}\"))")
+                } else {
+                    ws(inout o, "    server.put_json(inout resp, {p}, sys.lit(\"{{{{}}}}\"))")
                 }
             }
         }
@@ -827,11 +827,12 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
     w(inout o, r#"}"#)
     w(inout o, "")
 
-    ws(inout o, "fn dispatch[S: {svc}](s: S, r: http.Request) -> http.Response {effects} {{")
+    w(inout o, "/// The operation a request is for (its number here; -1: none) and the path's labels.")
+    w(inout o, r#"fn find(r: http.Request) -> (i32, List[List[u8]]) {"#)
+    w(inout o, "    let mut op: i32 = -1")
+    w(inout o, "    let mut labels: List[List[u8]] = List.new()")
     if rest(g) {
         w(inout o, "    let mut best: i64 = -1")
-        w(inout o, "    let mut op = -1")
-        w(inout o, "    let mut labels: List[List[u8]] = List.new()")
         let mut i = 0
         for oid in g.ops {
             let (method, uri, _) = http_trait(g, oid.copy())
@@ -849,25 +850,30 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
             w(inout o, r#"    }"#)
             i += 1
         }
-        let mut j = 0
-        for oid in g.ops {
-            let fname = gen.snake(gen.local(oid.copy()))
-            ws(inout o, "    if op == {j} {{ return serve_{fname}(s, r, labels) }}")
-            j += 1
-        }
     } else {
         w(inout o, r#"    if http.eq_s(r.method, "POST") {"#)
-        w(inout o, "        let t = http.find_s(r.headers, \"x-amz-target\").unwrap_or(List.new())")
+        w(inout o, r#"        let t = http.find_s(r.headers, "x-amz-target").unwrap_or(List.new())"#)
+        let mut i = 0
         for oid in g.ops {
-            let oname = gen.local(oid.copy())
-            let fname = gen.snake(oname.copy())
             let mut target = gen.local(svc_id.copy())
             target.push_str(".")
-            target.append(oname)
+            target.append(gen.local(oid.copy()))
             let tq = q(target)
-            ws(inout o, "        if bytes.eq(t.copy(), sys.lit({tq})) {{ return serve_{fname}(s, r, List.new()) }}")
+            ws(inout o, "        if bytes.eq(t.copy(), sys.lit({tq})) {{ op = {i} }}")
+            i += 1
         }
         w(inout o, r#"    }"#)
+    }
+    w(inout o, "    (op, labels)")
+    w(inout o, r#"}"#)
+    w(inout o, "")
+    ws(inout o, "fn dispatch[S: {svc}](s: S, r: http.Request) -> http.Response {effects} {{")
+    w(inout o, "    let (op, labels) = find(r.copy())")
+    let mut j = 0
+    for oid in g.ops {
+        let fname = gen.snake(gen.local(oid.copy()))
+        ws(inout o, "    if op == {j} {{ return serve_{fname}(s, r, labels) }}")
+        j += 1
     }
     ws(inout o, "    server.unknown_operation({p})")
     w(inout o, r#"}"#)
@@ -922,5 +928,5 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
         emit_output(g, inout o, fname, out, code)
     }
     for e in all { emit_error(g, inout o, e.copy()) }
-    Ok(Module(o, gen.op_count(g)))
+    Ok(Module(o, gen.op_count(g), g))
 }

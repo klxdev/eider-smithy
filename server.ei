@@ -154,6 +154,19 @@ pub fn body_doc(inout c: Cx, body: List[u8]) -> json.Doc {
     }
 }
 
+/// A body that is a document of any kind (an empty one: `{{}}`).
+pub fn value_doc(inout c: Cx, body: List[u8]) -> json.Doc {
+    let empty = json.parse(sys.lit("{{}}")).unwrap()
+    if body.len() == 0 { return empty }
+    match json.parse(body) {
+        Ok(d) => d
+        Err(_) => {
+            bad(inout c, "the body is not valid JSON")
+            empty
+        }
+    }
+}
+
 pub fn is_object(inout c: Cx, d: json.Doc, n: u32) -> bool {
     if json.kind(d, n) == json.OBJECT { return true }
     bad(inout c, "expected an object")
