@@ -24,7 +24,7 @@ for f in tests/*.ei examples/*/tests/*.ei; do
 done
 # smithy-gen on its fixtures (tools/smithy-gen/tests): each model, as IDL and as JSON AST,
 # gives the module committed next to it (the .ei). The
-# full check against eider-aws's 11 services is scripts/gen-check.sh (it needs api-models-aws).
+# full check against eider-aws's 13 services is scripts/gen-check.sh (it needs api-models-aws).
 gen=$here/target/bin/smithy-gen
 if [ ! -x "$gen" ]; then
   mkdir -p "$here/target/bin"

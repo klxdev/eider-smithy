@@ -44,7 +44,7 @@ target/bin/smithy-gen model --module <name> [--dir <models dir>] [--service <sha
     [--header <file>] [-o out.ei] <file.json|file.smithy> ...
 ```
 
-`aws` writes eider-aws's 12 service modules (`sts.ei`, `dynamodb.ei`, ..., or the model
+`aws` writes eider-aws's 13 service modules (`sts.ei`, `dynamodb.ei`, ..., or the model
 directories named) to `dir`; `aws-protocol-tests` writes eider-aws's clients for Smithy's AWS
 protocol test services (`tests/protocol/json10.ei`, ...) and, with `--tests`, their test
 programs (`protocol_json10_test.ei` and `.out`: every client request and response case of
@@ -62,12 +62,12 @@ eider-aws's service modules and protocol tests are its output (eider-aws's
 `scripts/generate.sh`):
 
 - `sh scripts/gen-check.sh [api-models-aws checkout] [eider-aws checkout] [smithy checkout]`
-  generates the 12 services, the protocol test clients and their test programs (from the
+  generates the 13 services, the protocol test clients and their test programs (from the
   `.smithy` files and from smithy-ast's JSON AST of them) and compares each with eider-aws's
   committed file
   (`git show $EIDER_AWS_REF:<file>`, HEAD by default; the models and smithy are fetched into
   `target/` at the pinned commits when not given, and eider-aws defaults to `../eider-aws`).
-  The 12 services take about half a second to generate.
+  The 13 services take about half a second to generate.
 - `scripts/test.sh` checks the fixtures in `tools/smithy-gen/tests` offline: each model, as IDL
   and as JSON AST, gives the module committed next to it (the `.ei`).
 

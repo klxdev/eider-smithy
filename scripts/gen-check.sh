@@ -1,5 +1,5 @@
 #!/bin/sh
-# smithy-gen against eider-aws: generates the 11 service modules eider-aws ships, and its
+# smithy-gen against eider-aws: generates the 13 service modules eider-aws ships, and its
 # protocol test clients (tests/protocol/{json10,json11,query,restjson,restxml,ec2,rpcv2}.ei) and test
 # programs (tests/protocol_<module>_test.ei and .out), and compares each, byte for byte,
 # with eider-aws's committed file:

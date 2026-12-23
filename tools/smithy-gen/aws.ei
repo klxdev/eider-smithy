@@ -18,7 +18,7 @@ pub const MODELS_PIN: str = "fb6d69ae26df239994b063525a94519af8ef1392"
 /// The services eider-aws ships: (model directory, modname name).
 pub fn services() -> List[(String, String)] {
     let mut out: List[(String, String)] = List.new()
-    for (d, m) in [("sts", "sts"), ("dynamodb", "dynamodb"), ("sqs", "sqs"), ("sns", "sns"), ("s3", "s3"),
+    for (d, m) in [("sts", "sts"), ("dynamodb", "dynamodb"), ("dynamodb-streams", "dynamodbstreams"), ("sqs", "sqs"), ("sns", "sns"), ("s3", "s3"),
                    ("kms", "kms"), ("secrets-manager", "secretsmanager"), ("ssm", "ssm"),
                    ("cloudwatch-logs", "logs"), ("eventbridge", "eventbridge"), ("lambda", "lambda_"), ("ec2", "ec2")] {
         out.push((String.from(d), String.from(m)))

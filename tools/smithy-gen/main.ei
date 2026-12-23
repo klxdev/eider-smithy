@@ -1,7 +1,7 @@
 // smithy-gen: Eider client modules from Smithy models.
 //
 //   smithy-gen aws <api-models-aws checkout> [-o dir] [service ...]
-//       one modname per service (default: the 11 eider-aws ships), written to dir/<modname>.ei
+//       one modname per service (default: the 13 eider-aws ships), written to dir/<modname>.ei
 //       (dir defaults to .); prints `<modname>: <n> operations, <n> lines` for each
 //   smithy-gen aws-protocol-tests <smithy checkout | protocol tests' JSON AST> [-o dir]
 //       [--tests dir] [module ...]
@@ -44,7 +44,7 @@ fn usage() -> List[u8] {
         "",
         "usage:",
         "  smithy-gen aws <api-models-aws checkout> [-o dir] [service ...]",
-        "      one modname per service (default: the 11 eider-aws ships) as dir/<modname>.ei (dir: .)",
+        "      one modname per service (default: the 13 eider-aws ships) as dir/<modname>.ei (dir: .)",
         "  smithy-gen aws-protocol-tests <smithy checkout | protocol tests' JSON AST> [-o dir] [--tests dir] [module ...]",
         "      eider-aws's tests/protocol clients (json10 json11 query restjson restxml) for Smithy's",
         "      AWS protocol test services, from the .smithy test models or smithy-ast's JSON AST of them;",
