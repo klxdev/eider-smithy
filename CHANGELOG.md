@@ -15,6 +15,9 @@ with (`eider` in eider.toml), the PATCH its own.
 - smithy-gen, AWS clients of awsJson services: operations with an output event stream are
   generated, returning a `<Operation>Stream` read as events arrive (CloudWatch Logs
   `StartLiveTail`, `GetLogObject`). They use eider-aws's `aws.streaming`.
+- smithy-gen, AWS clients of restJson1 and restXml services: `open_<operation>` for operations
+  whose output is an event stream or a `@streaming` blob, returning a `...Stream` that reads it
+  as it arrives. The functions that read it whole stay.
 - smithy-gen, AWS: `aws.sqs` checks the MD5 checksums SQS returns, on eider-aws's
   `aws.message_md5`.
 - Generated servers and clients follow the model's authentication traits (`@auth`,

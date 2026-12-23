@@ -235,7 +235,7 @@ pub fn generate(m: model.Model, tg: Target) -> Result[Module, String] {
     }
     if gen.cbor(g) { o.push_str("import smithy.cbor\n") }
     if gen.has_events(g) { o.push_str("import smithy.eventstream\n") }
-    if gen.live_events(g) { o.push_str("import aws.streaming\n") }
+    if gen.streams(g) { o.push_str("import aws.streaming\n") }
     if is_sqs { o.push_str("import aws.message_md5\n") }
     o.push_str("\n")
     o.append("/// A {sdk_id} client: the shared configuration and the service's endpoint rules.\n")

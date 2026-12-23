@@ -864,6 +864,43 @@ fn awsjson(p: String) -> bool { is(p.copy(), "AwsJson1_0") || is(p, "AwsJson1_1"
 /// Whether this module's event streams are read as they arrive (the `...Stream` types).
 pub fn live_events(g: Gen) -> bool { awsjson(g.opts.proto.copy()) && has_events(g) }
 
+/// The payload member of a REST operation's output that can also be read as it arrives (an AWS
+/// client's `open_<operation>`): an event stream's union, or a `@streaming` blob.
+fn open_member(g: Gen, out: String) -> Option[model.Member] {
+    let p = g.opts.proto.copy()
+    if !g.opts.aws_traits || g.opts.server || out.is_empty() || !(is(p.copy(), "RestJson1") || is(p, "RestXml")) { return None }
+    for mem in members(g, out) {
+        if !has(mem.traits.copy(), "smithy.api#httpPayload") { continue }
+        let k = kind(g, mem.target.copy())
+        if (is(k.copy(), "blob") || is(k, "union")) && has(shape_traits(g, mem.target.copy()), "smithy.api#streaming") { return Some(mem.copy()) }
+    }
+    None
+}
+
+/// Whether an operation of the module reads its response as it arrives.
+pub fn streams(g: Gen) -> bool {
+    if live_events(g) { return true }
+    for oid in g.ops {
+        if open_member(g, io_target(g, oid.copy(), "output")).is_some() { return true }
+    }
+    false
+}
+
+/// `<operation>Stream` (the operation's own name when it ends so), or with a `_` more where a
+/// shape has that name.
+fn stream_name(g: Gen, oname: String) -> String {
+    let mut n = if bytes.ends_with(oname.bytes(), sys.lit("Stream")) { oname.copy() } else { "{oname}Stream" }
+    let mut taken = true
+    while taken {
+        taken = false
+        for (_, used) in g.names.entries() {
+            if used == n { taken = true }
+        }
+        if taken { n.push_str("_") }
+    }
+    n
+}
+
 /// The union of an operation's output event stream, when the operation is one that is read
 /// as it arrives.
 fn live_union(g: Gen, out: String) -> Option[String] {
@@ -2473,17 +2510,25 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
         let inp = io_target(g, oid.copy(), "input")
         let out = io_target(g, oid.copy(), "output")
         let tr = op_traits(g, oid.copy())
-        emit_doc(inout o, doc_line(trait_str(g, tr.copy(), "smithy.api#documentation")))
+        let doc = doc_line(trait_str(g, tr.copy(), "smithy.api#documentation"))
+        let opens = open_member(g, out.copy())
+        if opens.is_none() { emit_doc(inout o, doc.copy()) }
         let mut params = s("c: Client")
         if !inp.is_empty() { params.append(", input: {type_name(g, inp.copy())}") }
         let live = if out.is_empty() { None } else { live_union(g, out.copy()) }
-        let stream_type = "{oname}Stream"
+        let stream_type = stream_name(g, oname.copy())
         match live {
-            Some(u) => { emit_stream_type(g, inout o, fname.copy(), stream_type.copy(), type_name(g, u.copy())) }
+            Some(u) => { emit_stream_type(g, inout o, fname.copy(), stream_type.copy(), type_name(g, u.copy()), None) }
             None => {}
         }
         let ret = if live.is_some() { stream_type.copy() } else if out.is_empty() { s("()") } else { type_name(g, out.copy()) }
-        ws(inout o, "pub fn {fname}({params}) -> Result[{ret}, client.Error] uses net, io, clock, threads, fs {{")
+        if opens.is_some() {
+            // the request is made in a function of its own: `{fname}` and `open_{fname}` both send it
+            let ip = if inp.is_empty() { s("") } else { "input: {type_name(g, inp.copy())}" }
+            ws(inout o, "fn rq_{fname}({ip}) -> client.Request uses io {{")
+        } else {
+            ws(inout o, "pub fn {fname}({params}) -> Result[{ret}, client.Error] uses net, io, clock, threads, fs {{")
+        }
         ws(inout o, "    let mut req = client.request({ei_str(oname.copy())})")
         if !inp.is_empty() {
             for mem in members(g, inp.copy()) {
@@ -2656,6 +2701,16 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             blank(inout o)
             continue
         }
+        if opens.is_some() {
+            w(inout o, "    req")
+            w(inout o, r#"}"#)
+            blank(inout o)
+            let arg = if inp.is_empty() { "" } else { "input" }
+            emit_open(g, inout o, opens.unwrap(), params.copy(), "    let req = rq_{fname}({arg})", fname.copy(), stream_type.copy(), out.copy(), inout hl)
+            emit_doc(inout o, doc)
+            ws(inout o, "pub fn {fname}({params}) -> Result[{ret}, client.Error] uses net, io, clock, threads, fs {{")
+            ws(inout o, "    let req = rq_{fname}({arg})")
+        }
         ws(inout o, "    let resp = {g.opts.invoke}?")
         if out.is_empty() {
             w(inout o, "    let _unused = resp.status")
@@ -2716,6 +2771,40 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
         blank(inout o)
         emit_pages(g, inout o, oid.copy(), fname, inp, out)
     }
+}
+
+/// `open_<operation>` and the `...Stream` it returns: the output's other members (`head`) once
+/// the response's head is there, and its payload as it arrives.
+fn emit_open(g: Gen, inout o: String, mem: model.Member, params: String, req: String, fname: String, ty: String, out: String, inout hl: List[(String, String)]) {
+    let tout = type_name(g, out.copy())
+    let events = is_stream(g, mem.target.copy())
+    let f = snake(mem.name.copy())
+    if events {
+        emit_stream_type(g, inout o, "open_{fname}", ty.copy(), type_name(g, mem.target.copy()), Some((tout, f)))
+    } else {
+        ws(inout o, "/// What `open_{fname}` returns: the output with `{f}` empty, and in its place `body` to read")
+        w(inout o, "/// (`aws.streaming`), to its end or until `close`.")
+        ws(inout o, "pub type {ty} = {{ head: {tout}, body: streaming.Body }}")
+        blank(inout o)
+    }
+    ws(inout o, "/// `{fname}`, returning once the response's head is there, with `{f}` read as it arrives.")
+    ws(inout o, "pub fn open_{fname}({params}) -> Result[{ty}, client.Error] uses net, io, clock, threads, fs {{")
+    ws(inout o, req)
+    w(inout o, "    let stop = streaming.canceller()")
+    w(inout o, "    let opened = runtime.open(c.cfg, c.svc, req, stop)?")
+    w(inout o, "    let resp = client.Response(opened.head.status, opened.head.headers.copy(), List.new())")
+    let mut head = String.from("")
+    emit_rest_output(g, inout head, out, inout hl)
+    // without its last line, `    Ok(out)`
+    let all = head.bytes()
+    o.append(txt(bytes.slice(all, 0, all.len() - 12)))
+    if events {
+        ws(inout o, "    Ok({ty}(out, streaming.events(opened.body, c.svc.protocol, stop)))")
+    } else {
+        ws(inout o, "    Ok({ty}(out, streaming.body(opened.body, stop)))")
+    }
+    w(inout o, r#"}"#)
+    blank(inout o)
 }
 
 /// `smithy.rules#operationContextParams`: endpoint parameters read out of the input by a
@@ -3114,8 +3203,9 @@ fn emit_waiters(g: Gen, inout o: String) {
 
 /// The number of operations the module has a function for.
 /// Whether the client of an operation with an event stream can be generated: an output
-/// stream of restJson1 or restXml, read whole once it has ended, or of an AWS awsJson
-/// client, read as it arrives.
+/// stream of restJson1 or restXml, read whole once it has ended (an AWS client also has
+/// `open_<operation>`, which reads it as it arrives), or of an AWS awsJson client, read as it
+/// arrives.
 pub fn has_events(g: Gen) -> bool {
     for sid in g.shapes {
         if is_stream(g, sid.copy()) && g.outs.contains(sid.copy()) { return true }
@@ -3123,27 +3213,18 @@ pub fn has_events(g: Gen) -> bool {
     false
 }
 
-/// `s` with four spaces less at the start of each line.
-fn dedent(s: String) -> String {
-    let src = s.bytes()
-    let mut out: List[u8] = List.new()
-    let mut i: usize = 0
-    while i < src.len() {
-        if (i == 0 || src[i - 1] == 10) && i + 4 <= src.len() && src[i] == 32 && src[i + 1] == 32 && src[i + 2] == 32 && src[i + 3] == 32 {
-            i += 4
-            continue
-        }
-        out.push(src[i])
-        i += 1
-    }
-    txt(out)
-}
-
-/// The type that holds a `...Stream` operation's response, `events` as it arrives.
-fn emit_stream_type(g: Gen, inout o: String, fname: String, ty: String, union: String) {
+/// The type that holds a `...Stream` operation's response, `events` as it arrives. `head`: the
+/// output's type and its field the events take the place of, for a REST operation.
+fn emit_stream_type(g: Gen, inout o: String, fname: String, ty: String, union: String, head: Option[(String, String)]) {
     ws(inout o, "/// The events of `{fname}`, as they arrive (`aws.streaming`): call `next` until it returns")
     w(inout o, "/// None, and `close` to stop before that. Each read waits at most the client's timeout.")
-    ws(inout o, "pub type {ty} = {{ events: streaming.Events }}")
+    match head {
+        Some((tout, f)) => {
+            ws(inout o, "/// `head` is the output's other members (its `{f}` is empty).")
+            ws(inout o, "pub type {ty} = {{ head: {tout}, events: streaming.Events }}")
+        }
+        None => ws(inout o, "pub type {ty} = {{ events: streaming.Events }}")
+    }
     blank(inout o)
     ws(inout o, "impl {ty} {{")
     w(inout o, "    /// The next event, waiting for it; None once the service has ended the stream.")
@@ -3168,48 +3249,45 @@ fn emit_stream_type(g: Gen, inout o: String, fname: String, ty: String, union: S
     blank(inout o)
 }
 
-/// `es_<union>`: the events of a response body, in order; an error or exception message
-/// ends the call with it.
+/// `ev_<union>`: the event a message carries. `es_<union>` (REST): the events of a whole response
+/// body, in order; an error or exception message ends the call with it.
 fn emit_events(g: Gen, inout o: String) {
     let xmlp = is(g.opts.proto.copy(), "RestXml")
     for sid in g.shapes {
         if !is_stream(g, sid.copy()) || !g.outs.contains(sid.copy()) { continue }
         let name = type_name(g, sid.copy())
         let proto = g.opts.proto.copy()
-        let one = awsjson(proto.copy())
-        if one {
-            // `aws.streaming` has dealt with error and exception messages
-            ws(inout o, "fn ev_{name}(m: eventstream.Message) -> Result[{name}, client.Error] {{")
-            w(inout o, r#"    let et = eventstream.header_text(m, ":event-type")"#)
-        } else {
-        ws(inout o, "fn es_{name}(body: List[u8]) -> Result[List[{name}], client.Error] {{")
-        w(inout o, r#"    let msgs = match eventstream.decode(body) {"#)
-        w(inout o, "        Ok(x) => x")
-        w(inout o, "        Err(m) => return Err(client.Decode(m))")
-        w(inout o, r#"    }"#)
-        ws(inout o, "    let mut out: List[{name}] = List.new()")
-        w(inout o, r#"    for m in msgs {"#)
-        w(inout o, r#"        let mt = eventstream.header_text(m, ":message-type")"#)
-        w(inout o, r#"        if mt == String.from("error") {"#)
-        w(inout o, r#"            return Err(client.ServiceError(eventstream.header_text(m, ":error-code"), eventstream.header_text(m, ":error-message"), 200, String.from(""), m.payload.copy()))"#)
-        w(inout o, r#"        }"#)
-        w(inout o, r#"        if mt == String.from("exception") {"#)
-        ws(inout o, "            return Err(client.stream_error(client.{proto}, eventstream.header_text(m, \":exception-type\"), m.payload.copy()))")
-        w(inout o, r#"        }"#)
-        w(inout o, r#"        let et = eventstream.header_text(m, ":event-type")"#)
+        if !awsjson(proto.copy()) {
+            ws(inout o, "fn es_{name}(body: List[u8]) -> Result[List[{name}], client.Error] {{")
+            w(inout o, r#"    let msgs = match eventstream.decode(body) {"#)
+            w(inout o, "        Ok(x) => x")
+            w(inout o, "        Err(m) => return Err(client.Decode(m))")
+            w(inout o, r#"    }"#)
+            ws(inout o, "    let mut out: List[{name}] = List.new()")
+            w(inout o, r#"    for m in msgs {"#)
+            w(inout o, r#"        let mt = eventstream.header_text(m, ":message-type")"#)
+            w(inout o, r#"        if mt == String.from("error") {"#)
+            w(inout o, r#"            return Err(client.ServiceError(eventstream.header_text(m, ":error-code"), eventstream.header_text(m, ":error-message"), 200, String.from(""), m.payload.copy()))"#)
+            w(inout o, r#"        }"#)
+            w(inout o, r#"        if mt == String.from("exception") {"#)
+            ws(inout o, "            return Err(client.stream_error(client.{proto}, eventstream.header_text(m, \":exception-type\"), m.payload.copy()))")
+            w(inout o, r#"        }"#)
+            w(inout o, r#"        if eventstream.header_text(m, ":event-type") == String.from("initial-response") { continue }"#)
+            ws(inout o, "        out.push(ev_{name}(m)?)")
+            w(inout o, r#"    }"#)
+            w(inout o, "    Ok(out)")
+            w(inout o, r#"}"#)
+            blank(inout o)
         }
-        // the members' cases are written as they stand in the list's loop, then moved out
-        let mut cases = String.from("")
+        // whoever calls this has dealt with error and exception messages
+        ws(inout o, "fn ev_{name}(m: eventstream.Message) -> Result[{name}, client.Error] {{")
+        w(inout o, r#"    let et = eventstream.header_text(m, ":event-type")"#)
         for mem in members(g, sid.copy()) {
             if has(shape_traits(g, mem.target.copy()), "smithy.api#error") { continue }
             let en = ei_str(mem.name.copy())
-            ws(inout cases, "        if et == String.from({en}) {{")
+            ws(inout o, "    if et == String.from({en}) {{")
             if unit_variant(g, sid.copy(), mem.copy()) {
-                if one {
-                    ws(inout cases, "            return Ok({name}_{mem.name})")
-                } else {
-                    ws(inout cases, "            out.push({name}_{mem.name})")
-                }
+                ws(inout o, "        return Ok({name}_{mem.name})")
             } else {
                 let t = mem.target.copy()
                 let ty = type_name(g, t.copy())
@@ -3227,17 +3305,17 @@ fn emit_events(g: Gen, inout o: String) {
                 }
                 if others {
                     let parse = if xmlp { "x_parse" } else { "j_parse" }
-                    ws(inout cases, "            let d = match codec.{parse}(m.payload.copy()) {{")
-                    w(inout cases, "                Ok(x) => x")
-                    w(inout cases, "                Err(e) => return Err(client.Decode(e))")
-                    w(inout cases, r#"            }"#)
+                    ws(inout o, "        let d = match codec.{parse}(m.payload.copy()) {{")
+                    w(inout o, "            Ok(x) => x")
+                    w(inout o, "            Err(e) => return Err(client.Decode(e))")
+                    w(inout o, r#"        }"#)
                     if xmlp {
-                        ws(inout cases, "            let mut v = xd_{ty}(d, xml.root(d))")
+                        ws(inout o, "        let mut v = xd_{ty}(d, xml.root(d))")
                     } else {
-                        ws(inout cases, "            let mut v = jd_{ty}(d, d.root)")
+                        ws(inout o, "        let mut v = jd_{ty}(d, d.root)")
                     }
                 } else {
-                    ws(inout cases, "            let mut v = zero_{ty}()")
+                    ws(inout o, "        let mut v = zero_{ty}()")
                 }
                 match payload {
                     Some(f) => {
@@ -3245,18 +3323,18 @@ fn emit_events(g: Gen, inout o: String) {
                         let x = if is(fk.copy(), "blob") { "m.payload.copy()" } else { "String.from_bytes(m.payload.copy()).unwrap_or(String.from(\"\"))" }
                         let val = if field_mode(g, t.copy(), f.copy()) == OPT { "Some({x})" } else { s(x) }
                         if is(fk.copy(), "blob") || is_str_enum(fk.copy()) {
-                            ws(inout cases, "            v.{snake(f.name.copy())} = {val}")
+                            ws(inout o, "        v.{snake(f.name.copy())} = {val}")
                         } else if is_aggr(fk.copy()) {
                             let parse = if xmlp { "x_parse" } else { "j_parse" }
                             let root = if xmlp { s("xml.root(pd)") } else { s("pd.root") }
                             let read = if xmlp { "xd" } else { "jd" }
-                            ws(inout cases, "            let pd = match codec.{parse}(m.payload.copy()) {{")
-                            w(inout cases, "                Ok(x) => x")
-                            w(inout cases, "                Err(e) => return Err(client.Decode(e))")
-                            w(inout cases, r#"            }"#)
+                            ws(inout o, "        let pd = match codec.{parse}(m.payload.copy()) {{")
+                            w(inout o, "            Ok(x) => x")
+                            w(inout o, "            Err(e) => return Err(client.Decode(e))")
+                            w(inout o, r#"        }"#)
                             let inner = "{read}_{type_name(g, f.target.copy())}(pd, {root})"
                             let iv = if field_mode(g, t.copy(), f.copy()) == OPT { "Some({inner})" } else { inner.copy() }
-                            ws(inout cases, "            v.{snake(f.name.copy())} = {iv}")
+                            ws(inout o, "        v.{snake(f.name.copy())} = {iv}")
                         }
                     }
                     None => {}
@@ -3266,31 +3344,16 @@ fn emit_events(g: Gen, inout o: String) {
                     let hn = ei_str(f.name.copy())
                     let val = if field_mode(g, t.copy(), f.copy()) == OPT { s("Some(x)") } else { s("x") }
                     if is_str_enum(fk.copy()) {
-                        ws(inout cases, "            let x = eventstream.header_text(m, {hn})")
-                        ws(inout cases, "            if !x.is_empty() {{ v.{snake(f.name.copy())} = {val} }}")
+                        ws(inout o, "        let x = eventstream.header_text(m, {hn})")
+                        ws(inout o, "        if !x.is_empty() {{ v.{snake(f.name.copy())} = {val} }}")
                     }
                 }
                 let held = if is_boxed(g, sid.copy(), mem.name.copy()) { "List[v]" } else { "v" }
-                if one {
-                    ws(inout cases, "            return Ok({name}_{mem.name}({held}))")
-                } else {
-                    ws(inout cases, "            out.push({name}_{mem.name}({held}))")
-                }
+                ws(inout o, "        return Ok({name}_{mem.name}({held}))")
             }
-            if !one { w(inout cases, "            continue") }
-            w(inout cases, r#"        }"#)
+            w(inout o, r#"    }"#)
         }
-        if one {
-            o.append(dedent(cases))
-            ws(inout o, "    Ok({name}_Unknown(et))")
-            w(inout o, r#"}"#)
-            blank(inout o)
-            continue
-        }
-        o.append(cases)
-        ws(inout o, "        if et != String.from(\"initial-response\") {{ out.push({name}_Unknown(et)) }}")
-        w(inout o, r#"    }"#)
-        w(inout o, "    Ok(out)")
+        ws(inout o, "    Ok({name}_Unknown(et))")
         w(inout o, r#"}"#)
         blank(inout o)
     }
