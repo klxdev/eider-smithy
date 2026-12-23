@@ -5,6 +5,7 @@ with (`eider` in eider.toml), the PATCH its own.
 
 ## Unreleased (0.10.1)
 
+- `smithy-gen aws` also generates eider-aws's DynamoDB Streams module (`dynamodbstreams`).
 - `smithy-gen aws` with no service named generates every model in the api-models-aws checkout;
   a module is named after its model directory without dashes. All 459 generate.
 - Shapes named like the toolchain's own types (`Task`, `Hash`, ...) get `Shape` appended, and
