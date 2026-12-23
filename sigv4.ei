@@ -1,0 +1,276 @@
+//! smithy.sigv4: AWS Signature Version 4 in the `Authorization` header form, as much of it as
+//! `smithy.authn` needs to sign a generated client's request and to check one at a server.
+//! The path is normalized and URI-encoded once more (every service's rule but S3's).
+
+import core.sys
+import std.bytes
+import std.encoding
+import std.sort
+import std.time
+import crypto
+import http
+
+pub const ALGORITHM: str = "AWS4-HMAC-SHA256"
+
+fn is_unreserved(c: u8) -> bool { bytes.is_alpha(c) || bytes.is_digit(c) || c == 45 || c == 46 || c == 95 || c == 126 }
+
+fn hex_digit(n: u8) -> u8 {
+    if n < 10 { return 48 + n }
+    55 + n
+}
+
+/// RFC 3986 percent-encoding of everything but the unreserved characters (and `/` with
+/// `keep_slash`), in upper-case hex.
+pub fn uri_encode(s: List[u8], keep_slash: bool) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    for c in s {
+        if is_unreserved(c) || (keep_slash && c == 47) {
+            out.push(c)
+        } else {
+            out.push(37)
+            out.push(hex_digit(c >> 4))
+            out.push(hex_digit(c & 15))
+        }
+    }
+    out
+}
+
+fn hex_val(c: u8) -> i32 {
+    if c >= 48 && c <= 57 { return (c - 48) as i32 }
+    if c >= 97 && c <= 102 { return (c - 87) as i32 }
+    if c >= 65 && c <= 70 { return (c - 55) as i32 }
+    -1
+}
+
+/// Percent-decoding; a `%` not followed by two hex digits stays as it is. `+` is not a space.
+pub fn uri_decode(s: List[u8]) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < s.len() {
+        if s[i] == 37 && i + 2 < s.len() && hex_val(s[i + 1]) >= 0 && hex_val(s[i + 2]) >= 0 {
+            out.push((hex_val(s[i + 1]) * 16 + hex_val(s[i + 2])) as u8)
+            i += 3
+        } else {
+            out.push(s[i])
+            i += 1
+        }
+    }
+    out
+}
+
+fn canonical_path(path: List[u8]) -> List[u8] {
+    let mut kept: List[List[u8]] = List.new()
+    for seg in bytes.split(path, 47) {
+        if seg.len() == 0 || bytes.eq(seg, sys.lit(".")) { continue }
+        if bytes.eq(seg, sys.lit("..")) {
+            if kept.len() > 0 { kept.pop() }
+        } else {
+            kept.push(seg)
+        }
+    }
+    let mut out = sys.lit("/")
+    for i in 0..kept.len() {
+        bytes.append(inout out, kept[i])
+        if i + 1 < kept.len() || (path.len() > 0 && path[path.len() - 1] == 47) { out.push(47) }
+    }
+    uri_encode(out, true)
+}
+
+type Pair = { key: List[u8], value: List[u8] }
+
+fn order(a: Pair, b: Pair) -> Ordering {
+    let k = bytes.compare(a.key, b.key)
+    if k < 0 { return Less }
+    if k > 0 { return Greater }
+    let v = bytes.compare(a.value, b.value)
+    if v < 0 { return Less }
+    if v > 0 { return Greater }
+    Equal
+}
+
+fn order_names(a: Pair, b: Pair) -> Ordering {
+    let k = bytes.compare(a.key, b.key)
+    if k < 0 { return Less }
+    if k > 0 { return Greater }
+    Equal
+}
+
+fn canonical_query(query: List[u8]) -> List[u8] {
+    let mut ps: List[Pair] = List.new()
+    for part in bytes.split(query, 38) {
+        if part.len() == 0 { continue }
+        match bytes.find_byte(part, 61, 0) {
+            Some(k) => ps.push(Pair(uri_encode(uri_decode(bytes.slice(part, 0, k)), false), uri_encode(uri_decode(bytes.slice(part, k + 1, part.len())), false)))
+            None => ps.push(Pair(uri_encode(uri_decode(part), false), List.new()))
+        }
+    }
+    let sorted = sort.sort_by(ps, order)
+    let mut out: List[u8] = List.new()
+    for i in 0..sorted.len() {
+        if i > 0 { out.push(38) }
+        bytes.append(inout out, sorted[i].key)
+        out.push(61)
+        bytes.append(inout out, sorted[i].value)
+    }
+    out
+}
+
+/// A header name in lower case.
+pub fn lower(s: List[u8]) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    for c in s {
+        if c >= 65 && c <= 90 { out.push(c + 32) } else { out.push(c) }
+    }
+    out
+}
+
+// trimmed, with each inner run of white space folded to one space
+fn folded(v: List[u8]) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    let mut pending = false
+    for c in v {
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+            pending = out.len() > 0
+        } else {
+            if pending { out.push(32) }
+            pending = false
+            out.push(c)
+        }
+    }
+    out
+}
+
+/// What is signed: the request as sent (`query` without the `?`), the headers that the
+/// signature covers, and the hex SHA-256 of the body.
+pub type Request = { method: List[u8], path: List[u8], query: List[u8], headers: List[http.Header], payload_hash: List[u8] }
+
+/// The `SignedHeaders` list of `hs`: lower-case names, sorted, `;` between.
+pub fn signed_names(hs: List[http.Header]) -> List[u8] {
+    let (_, names) = canonical_headers(hs)
+    names
+}
+
+fn canonical_headers(hs: List[http.Header]) -> (List[u8], List[u8]) {
+    let mut all: List[Pair] = List.new()
+    for h in hs { all.push(Pair(lower(h.name), folded(h.value))) }
+    // stable: repeated headers keep their order
+    let sorted = sort.sort_by(all, order_names)
+    let mut canon: List[u8] = List.new()
+    let mut names: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < sorted.len() {
+        let n = sorted[i].key.copy()
+        bytes.append(inout canon, n)
+        canon.push(58)
+        bytes.append(inout canon, sorted[i].value)
+        let mut j = i + 1
+        while j < sorted.len() && bytes.eq(sorted[j].key, n) {
+            canon.push(44)
+            bytes.append(inout canon, sorted[j].value)
+            j += 1
+        }
+        canon.push(10)
+        if names.len() > 0 { names.push(59) }
+        bytes.append(inout names, n)
+        i = j
+    }
+    (canon, names)
+}
+
+fn line(inout out: List[u8], x: List[u8]) {
+    bytes.append(inout out, x)
+    out.push(10)
+}
+
+fn hmac(key: List[u8], msg: List[u8]) -> List[u8] {
+    match crypto.hmac(crypto.hmac_key(crypto.Sha256, key), msg) {
+        Ok(t) => t.bytes
+        Err(_) => panic("smithy.sigv4: HMAC-SHA-256 failed")
+    }
+}
+
+/// The hex SHA-256 of a body.
+pub fn hash(body: List[u8]) -> List[u8] { encoding.hex(crypto.sha256(body)).bytes() }
+
+/// `date/region/service/aws4_request`.
+pub fn scope(date: List[u8], region: List[u8], service: List[u8]) -> List[u8] {
+    let mut s = date.copy()
+    s.push(47)
+    bytes.append(inout s, region)
+    s.push(47)
+    bytes.append(inout s, service)
+    bytes.append(inout s, sys.lit("/aws4_request"))
+    s
+}
+
+/// The signature (hex) of `req` at `stamp` (`YYYYMMDD'T'HHMMSS'Z'`).
+pub fn signature(req: Request, secret: List[u8], stamp: List[u8], region: List[u8], service: List[u8]) -> List[u8] {
+    let (canon, names) = canonical_headers(req.headers)
+    let mut cr: List[u8] = List.new()
+    line(inout cr, req.method)
+    line(inout cr, canonical_path(req.path))
+    line(inout cr, canonical_query(req.query))
+    line(inout cr, canon)
+    line(inout cr, names)
+    bytes.append(inout cr, req.payload_hash)
+    let date = bytes.slice(stamp, 0, 8)
+    let mut sts: List[u8] = List.new()
+    line(inout sts, sys.lit(ALGORITHM))
+    line(inout sts, stamp)
+    line(inout sts, scope(date, region, service))
+    bytes.append(inout sts, hash(cr))
+    let mut k = sys.lit("AWS4")
+    bytes.append(inout k, secret)
+    let key = hmac(hmac(hmac(hmac(k, date), region), service), sys.lit("aws4_request"))
+    encoding.hex(hmac(key, sts)).bytes()
+}
+
+fn two(inout out: List[u8], n: i64) {
+    out.push((48 + n / 10) as u8)
+    out.push((48 + n % 10) as u8)
+}
+
+/// `YYYYMMDD'T'HHMMSS'Z'` in UTC.
+pub fn stamp(t: time.Timestamp) -> List[u8] {
+    let d = t.utc()
+    let mut out: List[u8] = List.new()
+    two(inout out, d.year / 100)
+    two(inout out, d.year % 100)
+    two(inout out, d.month)
+    two(inout out, d.day)
+    out.push(84)
+    two(inout out, d.hour)
+    two(inout out, d.minute)
+    two(inout out, d.second)
+    out.push(90)
+    out
+}
+
+fn digits(s: List[u8], from: usize, n: usize) -> Option[i64] {
+    let mut v: i64 = 0
+    for i in from..from + n {
+        if !bytes.is_digit(s[i]) { return None }
+        v = v * 10 + (s[i] - 48) as i64
+    }
+    Some(v)
+}
+
+/// The Unix time of a `stamp`; None when it isn't one.
+pub fn stamp_secs(s: List[u8]) -> Option[i64] {
+    if s.len() != 16 || s[8] != 84 || s[15] != 90 { return None }
+    let y = digits(s, 0, 4)?
+    let m = digits(s, 4, 2)?
+    let d = digits(s, 6, 2)?
+    let hh = digits(s, 9, 2)?
+    let mm = digits(s, 11, 2)?
+    let ss = digits(s, 13, 2)?
+    if m < 1 || m > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 60 { return None }
+    // days from 1970-01-01 (the civil calendar, March-based years)
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = yy / 400
+    let yoe = yy - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    Some((era * 146097 + doe - 719468) * 86400 + hh * 3600 + mm * 60 + ss)
+}

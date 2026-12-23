@@ -1,0 +1,165 @@
+//! Which authentication each operation of a service accepts, from `@auth`, `@optionalAuth` and
+//! the service's scheme traits, and the code generated clients and servers share for it.
+
+import std.bytes
+import std.sort
+import std.strings
+import core.sys
+import json
+import smithy.model
+import smithy_gen.gen
+
+pub const BEARER: str = "smithy.api#httpBearerAuth"
+pub const BASIC: str = "smithy.api#httpBasicAuth"
+pub const API_KEY: str = "smithy.api#httpApiKeyAuth"
+pub const SIGV4: str = "aws.auth#sigv4"
+
+/// One operation: the trait ids it accepts, in order of priority (empty: it asks for no
+/// authentication), and whether an anonymous caller is let in too.
+pub type Op = { schemes: List[String], optional: bool, headers: List[String], prefixes: List[String] }
+
+/// The service's plan: `ops` in the order of the generator's operations, `used` the schemes
+/// any of them accepts (empty: the module has no authentication), and what the API key and
+/// SigV4 traits say.
+pub type Plan = { ops: List[Op], used: List[String], key_in_query: bool, key_name: String, key_prefix: String, signing_name: String }
+
+fn s(x: str) -> String { String.from(x) }
+
+fn supported(id: String) -> bool { id == s(BEARER) || id == s(BASIC) || id == s(API_KEY) || id == s(SIGV4) }
+
+fn has_id(xs: List[String], x: String) -> bool {
+    for y in xs {
+        if y.copy() == x { return true }
+    }
+    false
+}
+
+fn is_scheme(m: model.Model, id: String) -> bool {
+    if supported(id.copy()) || id == s("smithy.api#httpDigestAuth") { return true }
+    match model.shape_s(m, id) {
+        Some(sh) => model.has_trait(sh.traits.copy(), "smithy.api#authDefinition")
+        None => false
+    }
+}
+
+fn by_bytes(a: String, b: String) -> Ordering {
+    let k = bytes.compare(a.bytes(), b.bytes())
+    if k < 0 { return Less }
+    if k > 0 { return Greater }
+    Equal
+}
+
+// the ids of an `@auth` trait
+fn listed(d: json.Doc, node: u32) -> Result[List[String], String] {
+    let mut out: List[String] = List.new()
+    if json.kind(d, node) != json.ARRAY { return Err(s("@auth takes a list")) }
+    for i in 0..json.len(d, node) {
+        match json.as_str(d, json.at(d, node, i).unwrap()) {
+            Some(x) => out.push(String.from_bytes(x).unwrap_or(s("?")))
+            None => return Err(s("@auth takes a list of shape ids"))
+        }
+    }
+    Ok(out)
+}
+
+fn declared_in(list: List[String], declared: List[String], where_: String) -> Result[(), String] {
+    for x in list {
+        if x.copy() != s("smithy.api#noAuth") && !has_id(declared.copy(), x.copy()) {
+            let mut e = where_.copy()
+            e.append(s(": @auth names a scheme the service does not declare: "))
+            e.append(x.copy())
+            return Err(e)
+        }
+    }
+    Ok(())
+}
+
+fn field_text(d: json.Doc, node: Option[u32], key: str) -> String {
+    match node {
+        Some(n) => match json.field(d, n, key) {
+            Some(v) => String.from_bytes(json.as_str(d, v).unwrap_or(List.new())).unwrap_or(s(""))
+            None => s("")
+        }
+        None => s("")
+    }
+}
+
+pub fn plan(g: gen.Gen) -> Result[Plan, String] {
+    let st = gen.shape_traits(g, g.svc_id.copy())
+    let mut declared: List[String] = List.new()
+    for t in st {
+        if is_scheme(g.m, t.id.copy()) { declared.push(t.id.copy()) }
+    }
+    declared = sort.sort_by(declared, by_bytes)
+    let service = match model.trait_of(st.copy(), "smithy.api#auth") {
+        Some(n) => {
+            let l = listed(g.m.doc, n)?
+            declared_in(l.copy(), declared.copy(), g.svc_id.copy())?
+            l
+        }
+        None => declared.copy()
+    }
+    let mut ops: List[Op] = List.new()
+    let mut used: List[String] = List.new()
+    for oid in g.ops {
+        let ot = gen.shape_traits(g, oid.copy())
+        let want = match model.trait_of(ot.copy(), "smithy.api#auth") {
+            Some(n) => {
+                let l = listed(g.m.doc, n)?
+                declared_in(l.copy(), declared.copy(), oid.copy())?
+                l
+            }
+            None => service.copy()
+        }
+        let mut optional = model.has_trait(ot.copy(), "smithy.api#optionalAuth")
+        let mut take: List[String] = List.new()
+        let mut skipped = false
+        for x in want {
+            if x.copy() == s("smithy.api#noAuth") {
+                optional = true
+            } else if supported(x.copy()) {
+                take.push(x.copy())
+                if !has_id(used.copy(), x.copy()) { used.push(x.copy()) }
+            } else {
+                skipped = true
+            }
+        }
+        if take.len() == 0 && skipped {
+            let mut e = oid.copy()
+            e.append(s(": none of its authentication schemes can be generated (bearer, basic, API key and SigV4 can)"))
+            return Err(e)
+        }
+        // the headers the input is read from: a signature has to cover them
+        let mut headers: List[String] = List.new()
+        let mut prefixes: List[String] = List.new()
+        let inp = gen.io_target(g, oid.copy(), "input")
+        if !inp.is_empty() {
+            for mem in gen.members(g, inp) {
+                match gen.trait_str(g, mem.traits.copy(), "smithy.api#httpHeader") {
+                    Some(x) => headers.push(x)
+                    None => {}
+                }
+                match gen.trait_str(g, mem.traits.copy(), "smithy.api#httpPrefixHeaders") {
+                    Some(x) => prefixes.push(x)
+                    None => {}
+                }
+            }
+        }
+        ops.push(Op(take, optional, headers, prefixes))
+    }
+    let key = model.trait_of(st.copy(), API_KEY)
+    let sig = model.trait_of(st.copy(), SIGV4)
+    let d = g.m.doc
+    let in_query = field_text(d, key, "in") == s("query")
+    let key_name = field_text(d, key, "name")
+    let prefix = if in_query { s("") } else { field_text(d, key, "scheme") }
+    let signing = field_text(d, sig, "name")
+    if has_id(used.copy(), s(API_KEY)) && key_name.is_empty() { return Err(s("@httpApiKeyAuth needs a name")) }
+    if has_id(used.copy(), s(SIGV4)) && signing.is_empty() { return Err(s("@aws.auth#sigv4 needs a name")) }
+    Ok(Plan(ops, used, in_query, key_name, prefix, signing))
+}
+
+/// Whether the module has any authentication.
+pub fn any(p: Plan) -> bool { p.used.len() > 0 }
+
+pub fn takes(p: Plan, id: str) -> bool { has_id(p.used.copy(), s(id)) }

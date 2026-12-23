@@ -23,3 +23,8 @@ uses = ["clock", "fs", "io", "net", "threads"]
 git = "https://github.com/klxdev/eider-compression.git"
 version = "0.10.0"
 uses = ["clock", "io"]
+
+# SHA-256 and HMAC for SigV4 signatures (smithy.sigv4): the toolchain's own package
+[deps.crypto]
+toolchain = true
+uses = ["io"]

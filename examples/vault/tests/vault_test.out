@@ -1,0 +1,61 @@
+vector: 5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31
+vector: b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500
+stamp: 1440938160
+health, no credentials: true
+greet, no credentials: anonymous
+greet, a token: bearer:zoe
+greet, a bad token: UnrecognizedClientException: authentication failed (HTTP 401)
+no credentials: UnrecognizedClientException: authentication failed (HTTP 401)
+a JWT: bearer:zoe
+expired: UnrecognizedClientException: authentication failed (HTTP 401)
+another issuer: UnrecognizedClientException: authentication failed (HTTP 401)
+another audience: UnrecognizedClientException: authentication failed (HTTP 401)
+another key: UnrecognizedClientException: authentication failed (HTTP 401)
+a token that may not: AccessDeniedException: the caller may not do this (HTTP 403)
+an API key: api_key:robot
+a wrong API key: UnrecognizedClientException: authentication failed (HTTP 401)
+basic where it isn't taken: UnrecognizedClientException: authentication failed (HTTP 401)
+login: basic:ann
+login, wrong password: UnrecognizedClientException: authentication failed (HTTP 401)
+login with a key: UnrecognizedClientException: authentication failed (HTTP 401)
+signed: sigv4:signer
+signed with a session token: sigv4:session
+wrong session token: UnrecognizedClientException: authentication failed (HTTP 401)
+no session token: UnrecognizedClientException: authentication failed (HTTP 401)
+wrong secret: UnrecognizedClientException: authentication failed (HTTP 401)
+unknown key: UnrecognizedClientException: authentication failed (HTTP 401)
+wrong region: UnrecognizedClientException: authentication failed (HTTP 401)
+a bearer token instead: UnrecognizedClientException: authentication failed (HTTP 401)
+lower-case scheme: 401 [Bearer error="invalid_token"]
+no token: 401 [Bearer error="invalid_token"]
+two Authorization headers: 401 [Bearer error="invalid_token"]
+a token and a basic header: 401 [Bearer error="invalid_token"]
+another scheme: 401 [Bearer, ApiKey]
+two API keys: 401 [ApiKey]
+an empty API key: 401 [ApiKey]
+a bad token and a good key: 401 [Bearer error="invalid_token"]
+greet, basic it doesn't take: 401 [Bearer, ApiKey]
+greet, two headers: 401 [Bearer error="invalid_token"]
+no such operation: 404 []
+unsigned, unreadable body: 401 [AWS4-HMAC-SHA256]
+as signed: 200 {"caller":"sigv4:signer"}
+signed 4 minutes ago: 200 {"caller":"sigv4:signer"}
+signed 6 minutes ago: 401 [AWS4-HMAC-SHA256]
+signed 6 minutes ahead: 401 [AWS4-HMAC-SHA256]
+another body: 401 [AWS4-HMAC-SHA256]
+another path: 401 [AWS4-HMAC-SHA256]
+another query: 401 [AWS4-HMAC-SHA256]
+another host: 401 [AWS4-HMAC-SHA256]
+another signed header: 401 [AWS4-HMAC-SHA256]
+a signed header gone: 401 [AWS4-HMAC-SHA256]
+an unsigned x-amz- header: 401 [AWS4-HMAC-SHA256]
+an unsigned payload: 401 [AWS4-HMAC-SHA256]
+no date: 401 [AWS4-HMAC-SHA256]
+no host: 401 [AWS4-HMAC-SHA256]
+an unsigned input header: 401 [AWS4-HMAC-SHA256]
+an unsigned content type: 401 [AWS4-HMAC-SHA256]
+an unsigned header nobody reads: 200 {"caller":"sigv4:signer"}
+/sign/./x: 404 []
+/sign/y/../x: 404 []
+//sign/x: 404 []
+/sign//x: 404 []

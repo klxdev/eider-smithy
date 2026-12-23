@@ -1,0 +1,238 @@
+// Authentication end to end: the generated client's credentials against the generated server
+// over a loopback connection, then requests built by hand that must be refused.
+
+import core.sys
+import std.bytes
+import std.io
+import std.net
+import std.task
+import std.time
+import http
+import http.jwt
+import http.server as listener
+import smithy.authn
+import smithy.client as smithy
+import smithy.sigv4
+import vault.client
+import vault.server
+import vault.store
+
+fn s(x: str) -> String { String.from(x) }
+
+fn say(label: str, v: String) uses io {
+    let mut l = String.from(label)
+    l.push_str(": ")
+    l.append(v)
+    io.outln(l.bytes())
+}
+
+// ------------------------------------------------------------------ the client
+
+fn who(label: str, c: client.Client) uses net, io, clock, threads, fs {
+    match client.who_am_i(c) {
+        Ok(o) => say(label, o.caller)
+        Err(e) => say(label, smithy.error_text(e))
+    }
+}
+
+fn greet(label: str, c: client.Client) uses net, io, clock, threads, fs {
+    match client.greet(c) {
+        Ok(o) => say(label, o.caller)
+        Err(e) => say(label, smithy.error_text(e))
+    }
+}
+
+fn sign(label: str, c: client.Client) uses net, io, clock, threads, fs {
+    let mut input = client.new_sign_input(s("a b/c"))
+    input.version = Some(s("x y&z"))
+    input.mode = Some(s("fast"))
+    input.note = Some(s("hello"))
+    match client.sign(c, input) {
+        Ok(o) => say(label, o.caller)
+        Err(e) => say(label, smithy.error_text(e))
+    }
+}
+
+fn jwt_token(issuer: str, audience: str, expires: i64, secret: List[u8]) -> String uses io, clock {
+    let claims = jwt.claims().str("sub", sys.lit("zoe")).str("iss", sys.lit(issuer)).str("aud", sys.lit(audience)).int("exp", time.unix_seconds() + expires)
+    String.from_bytes(jwt.sign(jwt.HS256, jwt.SecretKey(secret), sys.lit("k1"), claims.json()).unwrap()).unwrap()
+}
+
+fn good_token() -> String uses io, clock { jwt_token("https://issuer.example", "vault", 600, store.jwt_secret()) }
+
+fn calls(port: i32) uses net, io, clock, threads, fs {
+    let c = client.new("http://127.0.0.1:{port}").unwrap()
+
+    match client.health(c) {
+        Ok(o) => say("health, no credentials", "{o.ok}")
+        Err(e) => say("health", smithy.error_text(e))
+    }
+    greet("greet, no credentials", c)
+    greet("greet, a token", c.with_bearer(good_token()))
+    greet("greet, a bad token", c.with_bearer(s("nonsense")))
+    who("no credentials", c)
+    who("a JWT", c.with_bearer(good_token()))
+    who("expired", c.with_bearer(jwt_token("https://issuer.example", "vault", -600, store.jwt_secret())))
+    who("another issuer", c.with_bearer(jwt_token("https://evil.example", "vault", 600, store.jwt_secret())))
+    who("another audience", c.with_bearer(jwt_token("https://issuer.example", "other", 600, store.jwt_secret())))
+    who("another key", c.with_bearer(jwt_token("https://issuer.example", "vault", 600, sys.lit("not the secret, but long enough."))))
+    who("a token that may not", c.with_bearer(s("read-only-token")))
+    who("an API key", c.with_api_key(s("key-123")))
+    who("a wrong API key", c.with_api_key(s("key-124")))
+    who("basic where it isn't taken", c.with_basic(s("ann"), s("s3cret")))
+
+    match client.login(c.with_basic(s("ann"), s("s3cret"))) {
+        Ok(o) => say("login", o.caller)
+        Err(e) => say("login", smithy.error_text(e))
+    }
+    match client.login(c.with_basic(s("ann"), s("wrong"))) {
+        Ok(o) => say("login, wrong password", o.caller)
+        Err(e) => say("login, wrong password", smithy.error_text(e))
+    }
+    match client.login(c.with_api_key(s("key-123"))) {
+        Ok(o) => say("login with a key", o.caller)
+        Err(e) => say("login with a key", smithy.error_text(e))
+    }
+
+    sign("signed", c.with_sigv4(s("AKIDEXAMPLE"), s("long-secret"), s(""), s("eu-west-1")))
+    sign("signed with a session token", c.with_sigv4(s("AKIDSESSION"), s("short-secret"), s("tok-1"), s("eu-west-1")))
+    sign("wrong session token", c.with_sigv4(s("AKIDSESSION"), s("short-secret"), s("tok-2"), s("eu-west-1")))
+    sign("no session token", c.with_sigv4(s("AKIDSESSION"), s("short-secret"), s(""), s("eu-west-1")))
+    sign("wrong secret", c.with_sigv4(s("AKIDEXAMPLE"), s("short-secret"), s(""), s("eu-west-1")))
+    sign("unknown key", c.with_sigv4(s("AKIDNOBODY"), s("long-secret"), s(""), s("eu-west-1")))
+    sign("wrong region", c.with_sigv4(s("AKIDEXAMPLE"), s("long-secret"), s(""), s("us-east-1")))
+    sign("a bearer token instead", c.with_bearer(good_token()))
+}
+
+// ------------------------------------------------------------------ by hand
+
+fn send(h: http.Handler, label: str, method: str, target: str, headers: List[http.Header]) uses io, net, clock, threads, fs {
+    let mut req = http.request(method, sys.lit(target))
+    req.headers = headers
+    let r = h(req)
+    show(label, r)
+}
+
+fn show(label: str, r: http.Response) uses io {
+    let challenge = String.from_bytes(http.find_s(r.headers, "www-authenticate").unwrap_or(List.new())).unwrap()
+    let text = String.from_bytes(r.body.copy()).unwrap()
+    if r.status == 200 {
+        io.outln("{label}: 200 {text}".bytes())
+    } else {
+        io.outln("{label}: {r.status} [{challenge}]".bytes())
+    }
+}
+
+fn hdr(name: str, value: str) -> http.Header { http.Header(sys.lit(name), sys.lit(value)) }
+
+fn by_hand() uses io, net, clock, threads, fs {
+    let h = server.handler(store.Store(s("hi")), store.verifiers())
+    let mut bearer = sys.lit("Bearer ")
+    bytes.append(inout bearer, good_token().bytes())
+    let good = http.Header(sys.lit("Authorization"), bearer)
+    send(h, "lower-case scheme", "GET", "/me", List[hdr("authorization", "bearer nonsense")])
+    send(h, "no token", "GET", "/me", List[hdr("Authorization", "Bearer")])
+    send(h, "two Authorization headers", "GET", "/me", List[good.copy(), good.copy()])
+    send(h, "a token and a basic header", "GET", "/me", List[good.copy(), hdr("Authorization", "Basic YW5uOnMzY3JldA==")])
+    send(h, "another scheme", "GET", "/me", List[hdr("Authorization", "Token key-123")])
+    send(h, "two API keys", "GET", "/lookup", List[hdr("X-Api-Key", "key-123"), hdr("X-Api-Key", "key-123")])
+    send(h, "an empty API key", "GET", "/lookup", List[hdr("X-Api-Key", "")])
+    // a claimed scheme decides: a bad token is not saved by a good key
+    send(h, "a bad token and a good key", "GET", "/me", List[hdr("Authorization", "Bearer nonsense"), hdr("X-Api-Key", "key-123")])
+    send(h, "greet, basic it doesn't take", "GET", "/greet", List[hdr("Authorization", "Basic YW5uOnMzY3JldA==")])
+    send(h, "greet, two headers", "GET", "/greet", List[good.copy(), good.copy()])
+    send(h, "no such operation", "GET", "/nothing", List[good.copy()])
+    // input is not read before the caller is known
+    let mut req = http.request("POST", sys.lit("/sign/x"))
+    req.body = sys.lit("not JSON")
+    show("unsigned, unreadable body", h(req))
+}
+
+// a request signed `age` seconds ago, for tampering with
+fn signed(body: str, age: i64) -> http.Request uses clock {
+    let creds = authn.SigV4Credentials(sys.lit("AKIDEXAMPLE"), sys.lit("long-secret"), List.new(), sys.lit("eu-west-1"))
+    let mut headers: List[http.Header] = List[hdr("Content-Type", "application/json"), hdr("X-Amz-Meta", "one")]
+    let stamp = sigv4.stamp(time.unix(time.unix_seconds() - age))
+    authn.sign(creds, sys.lit("vault"), sys.lit("POST"), sys.lit("http://vault.example/sign/x?v=1"), inout headers, sys.lit(body), stamp)
+    let mut req = http.request("POST", sys.lit("/sign/x?v=1"))
+    headers.push(hdr("Host", "vault.example"))
+    req.headers = headers
+    req.body = sys.lit(body)
+    req
+}
+
+fn replace(r: http.Request, name: str, value: str) -> http.Request {
+    let mut x = r.copy()
+    let mut kept: List[http.Header] = List.new()
+    for h in r.headers {
+        if !http.eq_ci_s(h.name, name) { kept.push(h.copy()) }
+    }
+    if value.len() > 0 { kept.push(hdr(name, value)) }
+    x.headers = kept
+    x
+}
+
+fn tampered() uses io, net, clock, threads, fs {
+    let h = server.handler(store.Store(s("hi")), store.verifiers())
+    let body = r#"{"note":"a"}"#
+    show("as signed", h(signed(body, 0)))
+    show("signed 4 minutes ago", h(signed(body, 240)))
+    show("signed 6 minutes ago", h(signed(body, 360)))
+    show("signed 6 minutes ahead", h(signed(body, -360)))
+    let mut x = signed(body, 0)
+    x.body = sys.lit(r#"{"note":"b"}"#)
+    show("another body", h(x))
+    let mut y = signed(body, 0)
+    y.path = sys.lit("/sign/y")
+    y.target = sys.lit("/sign/y?v=1")
+    show("another path", h(y))
+    let mut z = signed(body, 0)
+    z.query = sys.lit("v=2")
+    show("another query", h(z))
+    show("another host", h(replace(signed(body, 0), "Host", "other.example")))
+    show("another signed header", h(replace(signed(body, 0), "X-Amz-Meta", "two")))
+    show("a signed header gone", h(replace(signed(body, 0), "X-Amz-Meta", "")))
+    let mut extra = signed(body, 0)
+    extra.headers.push(hdr("X-Amz-Extra", "1"))
+    show("an unsigned x-amz- header", h(extra))
+    show("an unsigned payload", h(replace(signed(body, 0), "x-amz-content-sha256", "UNSIGNED-PAYLOAD")))
+    show("no date", h(replace(signed(body, 0), "X-Amz-Date", "")))
+    show("no host", h(replace(signed(body, 0), "Host", "")))
+    // headers added after signing: one the input is read from, one it isn't
+    show("an unsigned input header", h(replace(signed(body, 0), "Vault-Mode", "slow")))
+    show("an unsigned content type", h(replace(replace(signed(body, 0), "Content-Type", ""), "Content-Encoding", "gzip")))
+    show("an unsigned header nobody reads", h(replace(signed(body, 0), "Via", "a-proxy")))
+    // the same signature, another spelling of the path
+    for path in ["/sign/./x", "/sign/y/../x", "//sign/x", "/sign//x"] {
+        let mut p = signed(body, 0)
+        p.path = sys.lit(path)
+        show(path, h(p))
+    }
+}
+
+// AWS's published SigV4 test suite: get-vanilla and get-vanilla-query-order-key-case
+fn vectors() uses io {
+    for query in ["", "Param2=value2&Param1=value1"] {
+        let req = sigv4.Request(sys.lit("GET"), sys.lit("/"), sys.lit(query), List[hdr("host", "example.amazonaws.com"), hdr("x-amz-date", "20150830T123600Z")], sigv4.hash(List.new()))
+        let sig = sigv4.signature(req, sys.lit("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), sys.lit("20150830T123600Z"), sys.lit("us-east-1"), sys.lit("service"))
+        say("vector", String.from_bytes(sig).unwrap())
+    }
+    let secs = sigv4.stamp_secs(sys.lit("20150830T123600Z")).unwrap_or(0)
+    say("stamp", "{secs}")
+}
+
+fn main() uses io, net, clock, threads, fs {
+    vectors()
+    let mut cfg = listener.config()
+    cfg.log = None
+    let srv = listener.listen(net.ipv4(127, 0, 0, 1, 0), cfg).unwrap()
+    let h = server.handler(store.Store(s("hi")), store.verifiers())
+    let tok = task.root()
+    let t = tok
+    let th = spawn(|| -> listener.Stats { srv.serve(h, t).unwrap() })
+    calls(srv.port())
+    tok.cancel()
+    let _stats = th.join()
+    by_hand()
+    tampered()
+}

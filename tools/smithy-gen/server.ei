@@ -8,6 +8,7 @@ import core.sys
 import std.bytes
 import json
 import smithy.model
+import smithy_gen.authplan
 import smithy_gen.gen
 
 pub type Module = { text: String, ops: usize, gen: gen.Gen }
@@ -869,9 +870,131 @@ fn errors_of(g: gen.Gen, id: String) -> List[String] {
     }
 }
 
+// a List[String] of literals, as generated code writes it
+fn strings(xs: List[String]) -> String {
+    if xs.len() == 0 { return s("List.new()") }
+    let mut items: List[String] = List.new()
+    for x in xs {
+        let v = q(x.copy())
+        items.push("String.from({v})")
+    }
+    let list = gen.commas(items)
+    "List[{list}]"
+}
+
+fn verifier_fields(pl: authplan.Plan) -> List[String] {
+    let mut out: List[String] = List.new()
+    if authplan.takes(pl, authplan.BEARER) { out.push(s("bearer: auth.BearerVerifier")) }
+    if authplan.takes(pl, authplan.BASIC) { out.push(s("basic: auth.BasicVerifier")) }
+    if authplan.takes(pl, authplan.API_KEY) { out.push(s("api_key: authn.ApiKeyVerifier")) }
+    if authplan.takes(pl, authplan.SIGV4) { out.push(s("sigv4: authn.SigV4")) }
+    out
+}
+
+// the entry points of a service with authentication, and the check in front of them
+fn emit_secured_entry(g: gen.Gen, inout o: String, pl: authplan.Plan, svc: String, p: String, effects: str) {
+    let fields = gen.commas(verifier_fields(pl))
+    w(inout o, "/// How callers are checked, one verifier for each scheme the model declares.")
+    ws(inout o, "pub type Verifiers = {{ {fields} }}")
+    w(inout o, "")
+    w(inout o, "/// The service as an HTTP handler. A request is authenticated, as its operation's `@auth`")
+    w(inout o, "/// says, before anything of its input is read.")
+    ws(inout o, "pub fn handler[S: {svc}](s: S, v: Verifiers) -> http.Handler {effects} {{")
+    w(inout o, r#"    |r: http.Request| -> http.Response {"#)
+    w(inout o, "        let (op, _) = find(r.copy())")
+    ws(inout o, "        if op < 0 {{ return server.unknown_operation({p}) }}")
+    w(inout o, r#"        match authenticate(v.copy(), op, r.copy()) {"#)
+    w(inout o, "            Ok(caller) => dispatch(s, r, caller)")
+    w(inout o, "            Err(x) => deny(x)")
+    w(inout o, r#"        }"#)
+    w(inout o, r#"    }"#)
+    w(inout o, r#"}"#)
+    w(inout o, "")
+    w(inout o, "/// The service as an HTTP handler made per request: once the caller is authenticated, `open`")
+    w(inout o, "/// is given the operation's name, the caller and the request, and returns the service to call")
+    w(inout o, "/// or the response that refuses it (`refuse`, or an `err_` function for a modeled error).")
+    ws(inout o, "pub fn handler_for[S: {svc}](v: Verifiers, open: fn(str, authn.Caller, http.Request) -> Result[S, http.Response]) -> http.Handler {effects} {{")
+    w(inout o, r#"    |r: http.Request| -> http.Response {"#)
+    w(inout o, "        let (op, _) = find(r.copy())")
+    ws(inout o, "        if op < 0 {{ return server.unknown_operation({p}) }}")
+    w(inout o, r#"        match authenticate(v.copy(), op, r.copy()) {"#)
+    w(inout o, r#"            Ok(caller) => match open(operation_name(op), caller.copy(), r.copy()) {"#)
+    w(inout o, "                Ok(s) => dispatch(s, r, caller)")
+    w(inout o, "                Err(x) => x")
+    w(inout o, r#"            }"#)
+    w(inout o, "            Err(x) => deny(x)")
+    w(inout o, r#"        }"#)
+    w(inout o, r#"    }"#)
+    w(inout o, r#"}"#)
+    w(inout o, "")
+    w(inout o, "/// One service behind a further check: once the caller is authenticated, `check` returns None")
+    w(inout o, "/// to let the request through or the response that refuses it (who may do what).")
+    ws(inout o, "pub fn guarded[S: {svc}](s: S, v: Verifiers, check: fn(str, authn.Caller, http.Request) -> Option[http.Response]) -> http.Handler {effects} {{")
+    w(inout o, r#"    |r: http.Request| -> http.Response {"#)
+    w(inout o, "        let (op, _) = find(r.copy())")
+    ws(inout o, "        if op < 0 {{ return server.unknown_operation({p}) }}")
+    w(inout o, r#"        match authenticate(v.copy(), op, r.copy()) {"#)
+    w(inout o, r#"            Ok(caller) => match check(operation_name(op), caller.copy(), r.copy()) {"#)
+    w(inout o, "                Some(x) => x")
+    w(inout o, "                None => dispatch(s, r, caller)")
+    w(inout o, r#"            }"#)
+    w(inout o, "            Err(x) => deny(x)")
+    w(inout o, r#"        }"#)
+    w(inout o, r#"    }"#)
+    w(inout o, r#"}"#)
+    w(inout o, "")
+    w(inout o, "/// The first scheme of the operation that the request claims decides.")
+    w(inout o, r#"fn authenticate(v: Verifiers, op: i32, r: http.Request) -> Result[authn.Caller, authn.Refusal] uses clock {"#)
+    let mut at = 0
+    for x in pl.ops {
+        ws(inout o, "    if op == {at} {{")
+        if x.schemes.len() == 0 {
+            w(inout o, "        return Ok(authn.anonymous())")
+        } else {
+            let mut challenges: List[String] = List.new()
+            for id in x.schemes {
+                if id == s(authplan.BEARER) {
+                    w(inout o, r#"        if authn.has_bearer(r.copy()) { return authn.bearer(v.bearer, r.copy()) }"#)
+                    challenges.push(s("Bearer"))
+                } else if id == s(authplan.BASIC) {
+                    w(inout o, r#"        if authn.has_basic(r.copy()) { return authn.basic(v.basic, r.copy()) }"#)
+                    challenges.push(s(r#"Basic realm="api", charset="UTF-8""#))
+                } else if id == s(authplan.API_KEY) {
+                    let inq = if pl.key_in_query { "true" } else { "false" }
+                    let n = q(pl.key_name.copy())
+                    let pre = q(pl.key_prefix.copy())
+                    ws(inout o, "        if authn.has_api_key(r.copy(), {inq}, {n}, {pre}) {{ return authn.api_key(v.api_key, r.copy(), {inq}, {n}, {pre}) }}")
+                    challenges.push(s("ApiKey"))
+                } else {
+                    let n = q(pl.signing_name.copy())
+                    let hs = strings(x.headers.copy())
+                    let ps = strings(x.prefixes.copy())
+                    ws(inout o, "        if authn.has_sigv4(r.copy()) {{ return authn.sigv4_request(v.sigv4, {n}, r.copy(), {hs}, {ps}) }}")
+                    challenges.push(s("AWS4-HMAC-SHA256"))
+                }
+            }
+            let opt = if x.optional { "true" } else { "false" }
+            let ch = gen.commas(challenges)
+            ws(inout o, "        return authn.unclaimed(r, {opt}, r#\"{ch}\"#)")
+        }
+        w(inout o, r#"    }"#)
+        at += 1
+    }
+    w(inout o, r#"    Err(authn.Refusal(401, String.from("")))"#)
+    w(inout o, r#"}"#)
+    w(inout o, "")
+    w(inout o, r#"fn deny(x: authn.Refusal) -> http.Response {"#)
+    w(inout o, r#"    let resp = if x.status == 403 { refuse(403, "AccessDeniedException", "the caller may not do this") } else { refuse(401, "UnrecognizedClientException", "authentication failed") }"#)
+    w(inout o, "    authn.challenged(resp, x)")
+    w(inout o, r#"}"#)
+    w(inout o, "")
+}
+
 /// The module for the service `svc_id` (None: the model's first), with `head` as its `//!`
 /// lines.
-pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> Result[Module, String] {
+/// `auth` false leaves the model's authentication out: only for the protocol test programs,
+/// whose cases carry no credentials.
+pub fn generate(m: model.Model, service: Option[String], head: List[String], auth: bool) -> Result[Module, String] {
     let svc_id = match service {
         Some(x) => x
         None => match gen.first_service(m) {
@@ -914,6 +1037,15 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
         w(inout o, line)
     }
     if gen.cbor(g) { w(inout o, "import smithy.cbor") }
+    let pl = if auth { authplan.plan(g)? } else { authplan.Plan(List.new(), List.new(), false, s(""), s(""), s("")) }
+    let secured = authplan.any(pl)
+    if secured {
+        w(inout o, "import http.auth")
+        w(inout o, "import smithy.authn")
+        for sid in g.shapes {
+            if gen.type_name(g, sid.copy()) == s("Verifiers") { return Err(s("a shape named Verifiers clashes with the generated authentication")) }
+        }
+    }
     w(inout o, "")
     gen.emit_types(g, inout o)
     gen.emit_ctors(g, inout o)
@@ -948,6 +1080,7 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
         ws(inout o, "pub type {oname}Error = | {gen.bars(vs)}")
         w(inout o, "")
         let mut params = s("self")
+        if secured { params.push_str(", caller: authn.Caller") }
         if !inp.is_empty() { params.append(", input: {gen.type_name(g, inp.copy())}") }
         let ret = if out.is_empty() { s("()") } else { gen.type_name(g, out.copy()) }
         match gen.doc_line(gen.trait_str(g, gen.shape_traits(g, oid.copy()), "smithy.api#documentation")) {
@@ -961,40 +1094,44 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
     o.append(methods)
     w(inout o, r#"}"#)
     w(inout o, "")
-    w(inout o, "/// The service as an HTTP handler. It authenticates nobody: use `handler_for` for that.")
-    ws(inout o, "pub fn handler[S: {svc}](s: S) -> http.Handler {effects} {{")
-    w(inout o, r#"    |r: http.Request| -> http.Response { dispatch(s, r) }"#)
-    w(inout o, r#"}"#)
-    w(inout o, "")
-    w(inout o, "/// The service as an HTTP handler that decides per request: `open` is given the operation's")
-    w(inout o, "/// name and the request, before the request's input is read, and returns the service to")
-    w(inout o, "/// call (which can hold who the caller is) or the response that refuses it (`refuse`, or an")
-    w(inout o, "/// `err_` function for a modeled error).")
-    ws(inout o, "pub fn handler_for[S: {svc}](open: fn(str, http.Request) -> Result[S, http.Response]) -> http.Handler {effects} {{")
-    w(inout o, r#"    |r: http.Request| -> http.Response {"#)
-    w(inout o, "        let (op, _) = find(r.copy())")
-    ws(inout o, "        if op < 0 {{ return server.unknown_operation({p}) }}")
-    w(inout o, r#"        match open(operation_name(op), r.copy()) {"#)
-    w(inout o, "            Ok(s) => dispatch(s, r)")
-    w(inout o, "            Err(x) => x")
-    w(inout o, r#"        }"#)
-    w(inout o, r#"    }"#)
-    w(inout o, r#"}"#)
-    w(inout o, "")
-    w(inout o, "/// One service behind a check: `check` is given the operation's name and the request, before")
-    w(inout o, "/// the request's input is read, and returns None to let it through or the response that")
-    w(inout o, "/// refuses it. For a service whose value can't be made per request (it holds a lock).")
-    ws(inout o, "pub fn guarded[S: {svc}](s: S, check: fn(str, http.Request) -> Option[http.Response]) -> http.Handler {effects} {{")
-    w(inout o, r#"    |r: http.Request| -> http.Response {"#)
-    w(inout o, "        let (op, _) = find(r.copy())")
-    ws(inout o, "        if op < 0 {{ return server.unknown_operation({p}) }}")
-    w(inout o, r#"        match check(operation_name(op), r.copy()) {"#)
-    w(inout o, "            Some(x) => x")
-    w(inout o, "            None => dispatch(s, r)")
-    w(inout o, r#"        }"#)
-    w(inout o, r#"    }"#)
-    w(inout o, r#"}"#)
-    w(inout o, "")
+    if secured {
+        emit_secured_entry(g, inout o, pl, svc.copy(), p.copy(), effects)
+    } else {
+        w(inout o, "/// The service as an HTTP handler. It authenticates nobody: use `handler_for` for that.")
+        ws(inout o, "pub fn handler[S: {svc}](s: S) -> http.Handler {effects} {{")
+        w(inout o, r#"    |r: http.Request| -> http.Response { dispatch(s, r) }"#)
+        w(inout o, r#"}"#)
+        w(inout o, "")
+        w(inout o, "/// The service as an HTTP handler that decides per request: `open` is given the operation's")
+        w(inout o, "/// name and the request, before the request's input is read, and returns the service to")
+        w(inout o, "/// call (which can hold who the caller is) or the response that refuses it (`refuse`, or an")
+        w(inout o, "/// `err_` function for a modeled error).")
+        ws(inout o, "pub fn handler_for[S: {svc}](open: fn(str, http.Request) -> Result[S, http.Response]) -> http.Handler {effects} {{")
+        w(inout o, r#"    |r: http.Request| -> http.Response {"#)
+        w(inout o, "        let (op, _) = find(r.copy())")
+        ws(inout o, "        if op < 0 {{ return server.unknown_operation({p}) }}")
+        w(inout o, r#"        match open(operation_name(op), r.copy()) {"#)
+        w(inout o, "            Ok(s) => dispatch(s, r)")
+        w(inout o, "            Err(x) => x")
+        w(inout o, r#"        }"#)
+        w(inout o, r#"    }"#)
+        w(inout o, r#"}"#)
+        w(inout o, "")
+        w(inout o, "/// One service behind a check: `check` is given the operation's name and the request, before")
+        w(inout o, "/// the request's input is read, and returns None to let it through or the response that")
+        w(inout o, "/// refuses it. For a service whose value can't be made per request (it holds a lock).")
+        ws(inout o, "pub fn guarded[S: {svc}](s: S, check: fn(str, http.Request) -> Option[http.Response]) -> http.Handler {effects} {{")
+        w(inout o, r#"    |r: http.Request| -> http.Response {"#)
+        w(inout o, "        let (op, _) = find(r.copy())")
+        ws(inout o, "        if op < 0 {{ return server.unknown_operation({p}) }}")
+        w(inout o, r#"        match check(operation_name(op), r.copy()) {"#)
+        w(inout o, "            Some(x) => x")
+        w(inout o, "            None => dispatch(s, r)")
+        w(inout o, r#"        }"#)
+        w(inout o, r#"    }"#)
+        w(inout o, r#"}"#)
+        w(inout o, "")
+    }
     w(inout o, "/// A refusal the model doesn't name, such as 401 for a caller who didn't authenticate.")
     w(inout o, r#"pub fn refuse(status: i32, name: str, message: str) -> http.Response {"#)
     ws(inout o, "    server.refusal({p}, status, name, message)")
@@ -1059,12 +1196,14 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
     w(inout o, "    (op, labels)")
     w(inout o, r#"}"#)
     w(inout o, "")
-    ws(inout o, "fn dispatch[S: {svc}](s: S, r: http.Request) -> http.Response {effects} {{")
+    let who = if secured { ", caller: authn.Caller" } else { "" }
+    let pass = if secured { ", caller" } else { "" }
+    ws(inout o, "fn dispatch[S: {svc}](s: S, r: http.Request{who}) -> http.Response {effects} {{")
     w(inout o, "    let (op, labels) = find(r.copy())")
     let mut j = 0
     for oid in g.ops {
         let fname = gen.snake(gen.local(oid.copy()))
-        ws(inout o, "    if op == {j} {{ return serve_{fname}(s, r, labels) }}")
+        ws(inout o, "    if op == {j} {{ return serve_{fname}(s, r, labels{pass}) }}")
         j += 1
     }
     ws(inout o, "    server.unknown_operation({p})")
@@ -1080,7 +1219,7 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
         let no_body = rest(g) && (inp.is_empty() || payload_member(g, inp.copy()).is_none() && body_members(g, inp.copy(), false).len() == 0)
         let want = if no_body { s("-") } else if inp.is_empty() { s("") } else { media(g, inp.copy(), false) }
         let give = if out.is_empty() { s("") } else { media(g, out.copy(), true) }
-        ws(inout o, "fn serve_{fname}[S: {svc}](s: S, r: http.Request, labels: List[List[u8]]) -> http.Response {effects} {{")
+        ws(inout o, "fn serve_{fname}[S: {svc}](s: S, r: http.Request, labels: List[List[u8]]{who}) -> http.Response {effects} {{")
         let wq = q(want)
         let gq = q(give)
         let call = if inp.is_empty() {
@@ -1088,13 +1227,13 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String]) -> 
             w(inout o, "        Some(x) => return x")
             w(inout o, r#"        None => {}"#)
             w(inout o, r#"    }"#)
-            "s.{fname}()"
+            if secured { "s.{fname}(caller)" } else { "s.{fname}()" }
         } else {
             ws(inout o, "    let input = match read_{fname}(r, labels) {{")
             w(inout o, "        Ok(x) => x")
             w(inout o, "        Err(x) => return x")
             w(inout o, r#"    }"#)
-            "s.{fname}(input)"
+            if secured { "s.{fname}(caller, input)" } else { "s.{fname}(input)" }
         }
         ws(inout o, "    match {call} {{")
         if out.is_empty() {

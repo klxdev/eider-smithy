@@ -9,6 +9,7 @@
 import core.sys
 import json
 import smithy.model
+import smithy_gen.authplan
 import smithy_gen.gen
 
 /// The api-models-aws commit eider-aws's modules are generated from (named in their header).
@@ -219,14 +220,109 @@ pub fn plain_client(m: model.Model, service: Option[String], head: List[String])
     if gen.has_events(g) { o.push_str("import smithy.eventstream\n") }
     let gz = gen.compresses(g)
     if gz { o.push_str("import smithy.compress\n") }
+    let pl = authplan.plan(g)?
+    let secured = authplan.any(pl)
+    if secured { o.push_str("import smithy.authn\n") }
     for line in plain_prelude() {
-        o.push_str(line)
+        let mut l = String.from(line)
+        if secured {
+            if line == r#"pub type Client = { endpoint: String, http: pool.Client, timeout: time.Duration }"# {
+                l = String.from("pub type Client = {{ endpoint: String, http: pool.Client, timeout: time.Duration, credentials: authn.Credentials }}")
+            }
+            if line == r#"    Ok(Client(endpoint, c.with_max_redirects(0), time.seconds(30)))"# {
+                l = String.from("    Ok(Client(endpoint, c.with_max_redirects(0), time.seconds(30), authn.credentials()))")
+            }
+            if line == r#"    let h = c.http"# {
+                o.push_str("    call.url = authn.apply(c.credentials.copy(), schemes_of(req.op.copy()), req.method.bytes(), call.url.copy(), inout call.headers, call.body.copy())\n")
+            }
+        }
+        o.append(l)
         o.push_str("\n")
     }
+    if secured { client_auth(g, pl, inout o) }
     let body = if gz { "compress.gzipped(req)" } else { "req" }
     o.append("fn send(c: Client, req: client.Request) -> Result[client.Response, client.Error] uses net, io, clock, threads {{\n    transport(c, client.{proto}, {body})\n}}\n\n")
     gen.body(g, inout o)
     Ok(o)
+}
+
+// the credentials a plain client takes, and which of them each operation is sent with
+fn lines(inout o: String, xs: List[str]) {
+    for x in xs {
+        o.push_str(x)
+        o.push_str("\n")
+    }
+}
+
+fn client_auth(g: gen.Gen, pl: authplan.Plan, inout o: String) {
+    lines(inout o, List[r#"impl Client {"#])
+    if authplan.takes(pl, authplan.BEARER) {
+        lines(inout o, List[
+            r##"    /// Sends `token` as a bearer token where the model asks for one."##,
+            r##"    fn with_bearer(self, token: String) -> Client {"##,
+            r##"        let mut k = self.credentials.copy()"##,
+            r##"        k.bearer = Some(token.bytes())"##,
+            r##"        Client(self.endpoint.copy(), self.http, self.timeout, k)"##,
+            r##"    }"##,
+        ])
+    }
+    if authplan.takes(pl, authplan.BASIC) {
+        lines(inout o, List[
+            r##"    fn with_basic(self, user: String, password: String) -> Client {"##,
+            r##"        let mut k = self.credentials.copy()"##,
+            r##"        k.basic = Some((user.bytes(), password.bytes()))"##,
+            r##"        Client(self.endpoint.copy(), self.http, self.timeout, k)"##,
+            r##"    }"##,
+        ])
+    }
+    if authplan.takes(pl, authplan.API_KEY) {
+        lines(inout o, List[
+            r##"    fn with_api_key(self, key: String) -> Client {"##,
+            r##"        let mut k = self.credentials.copy()"##,
+            r##"        k.api_key = Some(key.bytes())"##,
+            r##"        Client(self.endpoint.copy(), self.http, self.timeout, k)"##,
+            r##"    }"##,
+        ])
+    }
+    if authplan.takes(pl, authplan.SIGV4) {
+        lines(inout o, List[
+            r##"    /// Signs requests (SigV4); `session_token` is empty for a long-term key."##,
+            r##"    fn with_sigv4(self, access_key_id: String, secret: String, session_token: String, region: String) -> Client {"##,
+            r##"        let mut k = self.credentials.copy()"##,
+            r##"        k.sigv4 = Some(authn.SigV4Credentials(access_key_id.bytes(), secret.bytes(), session_token.bytes(), region.bytes()))"##,
+            r##"        Client(self.endpoint.copy(), self.http, self.timeout, k)"##,
+            r##"    }"##,
+        ])
+    }
+    lines(inout o, List[r#"}"#, ""])
+    o.push_str("// the schemes each operation accepts, as the model orders them\n")
+    lines(inout o, List[r#"fn schemes_of(op: String) -> List[authn.Scheme] {"#])
+    let mut at = 0 as usize
+    for oid in g.ops {
+        let x = pl.ops[at].copy()
+        at += 1
+        if x.schemes.len() == 0 { continue }
+        let mut items: List[String] = List.new()
+        for id in x.schemes {
+            if id == String.from(authplan.BEARER) {
+                items.push(String.from("authn.SchemeBearer"))
+            } else if id == String.from(authplan.BASIC) {
+                items.push(String.from("authn.SchemeBasic"))
+            } else if id == String.from(authplan.API_KEY) {
+                let inq = if pl.key_in_query { "true" } else { "false" }
+                let n = gen.ei_str(pl.key_name.copy())
+                let pre = gen.ei_str(pl.key_prefix.copy())
+                items.push("authn.SchemeApiKey({inq}, String.from({n}), String.from({pre}))")
+            } else {
+                let n = gen.ei_str(pl.signing_name.copy())
+                items.push("authn.SchemeSigV4(String.from({n}))")
+            }
+        }
+        let name = gen.ei_str(gen.local(oid.copy()))
+        let list = gen.commas(items)
+        o.append("    if op == String.from({name}) {{ return List[{list}] }}\n")
+    }
+    lines(inout o, List[r#"    List.new()"#, r#"}"#, ""])
 }
 
 /// What a plain client module starts with.

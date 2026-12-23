@@ -98,7 +98,8 @@ being called. From Eider, call it with the generated client:
     let out = client.greet(c, client.new_greet_input(String.from("sam")))
 
 Change the model, run step 3's two `smithy-gen` lines again, and the compiler shows what the
-handler has to follow. Before real use, add authentication (below) and TLS (`http.secure`).
+handler has to follow. This model has no authentication traits, so anyone can call it: before real use, add them
+(below) and TLS (`http.secure`).
 
 ## The parts
 
@@ -136,23 +137,65 @@ status. `..._Internal(message)` is a 500 whose message is not sent.
 
 ### Authentication
 
-**Nothing is authenticated by default.** `handler` calls your method for anyone who can reach
-the port, whatever `@auth` or `@httpBearerAuth` the model has. Put the check in one of these,
-which see each request (headers included) before its input is read:
+What a server checks depends on the model. It takes one of two forms.
 
-    // a check in front of one service: None lets the request through
+**A model with no authentication traits gets no authentication.** `handler` calls your method for
+anyone who can reach the port. Add your own check with `guarded` or `handler_for`, below.
+
+**A model with `@auth`, `@httpBearerAuth`, `@httpApiKeyAuth`, `@httpBasicAuth` or
+`aws.auth#sigv4`** gets a server that refuses callers it can't verify. It can't be built without a
+verifier for each scheme it uses:
+
+    let h = server.handler(store.new(), server.Verifiers(bearer, basic, api_key, sigv4))
+
+`Verifiers` has only the fields the model needs, in that order:
+
+| Field | Type | Ready-made |
+|---|---|---|
+| `bearer` | `http.auth.BearerVerifier` | `auth.jwt_verifier(validation, keys)` (JWT; `exp` required), `auth.token_table(...)` |
+| `basic` | `http.auth.BasicVerifier` | `auth.basic_table(...)` |
+| `api_key` | `authn.ApiKeyVerifier` | `authn.api_key_table(...)` |
+| `sigv4` | `authn.SigV4` | `authn.sigv4_verifier(region, lookup)` |
+
+Each method then takes the verified caller after `self`: `authn.Caller`, with `scheme`,
+`principal`, `scope` and `claims`. `examples/vault` uses every scheme.
+
+The rules are Smithy's. An operation takes the schemes of its own `@auth`, else the service's
+`@auth`, else every scheme the service declares. `@auth([])` leaves an operation open.
+`@optionalAuth` also lets in a request with no credential at all, as `authn.anonymous()`; a
+credential that is there and wrong is still refused. The first scheme the request carries a
+credential for decides, so a bad token isn't rescued by a good API key.
+
+A refusal is 401 `UnrecognizedClientException` with a `WWW-Authenticate` header, or 403
+`AccessDeniedException` when a bearer verifier answers `Forbidden`. It happens before the input
+is read. Deciding what a verified caller may do is your method's job.
+
+What to know before relying on it:
+
+- **Use TLS.** Bearer tokens, API keys and basic passwords travel as they are.
+- **An API key in the query** (`in: "query"`) ends up in access logs and proxies. Prefer a header.
+- **SigV4** accepts a request for 5 minutes either side of its date (`max_skew_secs`) and keeps no
+  record of signatures, so a captured request can be replayed within that time. It must sign
+  `host`, `x-amz-date`, the body, and each header it carries that is an `x-amz-` one,
+  `Content-Type`, `Content-Encoding` or one the input is read from. Refused: unsigned and
+  chunk-signed payloads, presigned URLs, SigV4a, and paths with `.`, `..` or empty segments.
+- **No rate limit** on failed attempts.
+- `httpDigestAuth` and custom schemes aren't generated: an operation that takes only those is a
+  generation error.
+
+With any model, `guarded(store, check)` runs your check first (None lets the request through), and
+`handler_for(open)` makes the service per request. On a server with authentication both also get
+the verifiers and the caller: `guarded(store, verifiers, check(op, caller, request))` and
+`handler_for(verifiers, open(op, caller, request))`.
+
     let h = server.guarded(store, |op: str, r: http.Request| -> Option[http.Response] {
         if !authorized(r) { return Some(server.refuse(401, "Unauthorized", "a valid key is required")) }
         None
     })
 
-    // or make the service per request, so that its methods know who is calling
-    let h = server.handler_for(|op: str, r: http.Request| -> Result[Store, http.Response] { ... })
-
 `op` is the operation's name (`"PutNote"`). `refuse` is for an answer the model doesn't name; for
 a modeled error there is a function per error (`server.err_Forbidden(...)`).
-`examples/notes/tests/notes_test.ei` uses them. Checking a credential (compare secrets in
-constant time, verify a token) and TLS are the application's.
+`examples/notes/tests/notes_test.ei` uses them.
 
 ### What a request is checked for
 
@@ -168,14 +211,23 @@ constant time, verify a token) and TLS are the application's.
     let c = client.new(String.from("http://127.0.0.1:8080")).unwrap()
     let out = client.get_note(c, client.new_get_note_input(String.from("a1")))
 
-Optional lists and maps are `Option`s here too. One attempt per call, no signing. For AWS services use eider-aws.
+Optional lists and maps are `Option`s here too. One attempt per call. For AWS services use eider-aws.
+
+For a model with authentication traits, give the client its credentials; it attaches the one each
+operation takes:
+
+    let c = client.new(url).unwrap().with_bearer(token)
+    // also with_api_key(key), with_basic(user, password),
+    // with_sigv4(access_key_id, secret, session_token, region)
+
+An operation whose scheme has no credential is sent without one, and the server refuses it.
 
 An operation with `@requestCompression` has its request's `Content-Encoding` undone, within
 `compression.limits()`; a body that can't be decoded is refused.
 
 ## Not generated yet
 
-Authentication, event streams, streaming bodies, `@endpoint` host prefixes on the server,
+Digest and custom authentication schemes, event streams, streaming bodies, `@endpoint` host prefixes on the server,
 CBOR document values and the XML protocols. A `@pattern` that `std.regex` can't compile is not enforced.
 
 ## Smithy's protocol tests

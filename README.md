@@ -18,13 +18,15 @@ The plan and its issues are in [#7](https://github.com/klxdev/eider-smithy/issue
 | `smithy.eventstream` | AWS event stream framing (`application/vnd.amazon.eventstream`), with its checksums |
 | `smithy.server` | the runtime generated servers use |
 | `smithy.compress` | `@requestCompression` for generated clients of non-AWS services |
+| `smithy.authn`, `smithy.sigv4` | authentication for generated servers and clients |
 | `smithy.codec` | the encodings the protocols share: timestamps, numbers, blobs, JSON members, query forms, REST labels and headers |
 
 ## Clients and servers
 
 `smithy-gen client` and `smithy-gen server` generate both sides of a restJson1, awsJson or rpcv2Cbor
-service from its model: see [docs/servers.md](docs/servers.md) and `examples/notes`; the guide starts with a walkthrough from an empty directory. A generated
-server authenticates nobody unless you add a check.
+service from its model: see [docs/servers.md](docs/servers.md) and `examples/notes`; the guide starts with a walkthrough from an empty directory. When the model has
+authentication traits (bearer, API key, basic, SigV4), the server verifies callers and the client
+sends credentials; a model without them gets a server that authenticates nobody.
 
 ## smithy-gen
 

@@ -1,0 +1,71 @@
+//! vault.store: the example's handler and its callers. A method is given the authenticated
+//! caller; the verifiers say who there is.
+
+import core.sys
+import std.bytes
+import http.auth
+import http.jwt
+import smithy.authn
+import vault.server
+
+pub type Store = { greeting: String }
+
+fn who(c: authn.Caller) -> String {
+    if c.is_anonymous() { return String.from("anonymous") }
+    let mut s = c.scheme.copy()
+    s.push_str(":")
+    s.append(c.principal.copy())
+    s
+}
+
+impl server.VaultService for Store {
+    fn greet(self, caller: authn.Caller) -> Result[server.GreetOutput, server.GreetError] {
+        Ok(server.GreetOutput(who(caller)))
+    }
+
+    fn health(self, caller: authn.Caller) -> Result[server.HealthOutput, server.HealthError] {
+        Ok(server.HealthOutput(true))
+    }
+
+    fn login(self, caller: authn.Caller) -> Result[server.LoginOutput, server.LoginError] {
+        Ok(server.LoginOutput(who(caller)))
+    }
+
+    fn lookup(self, caller: authn.Caller) -> Result[server.LookupOutput, server.LookupError] {
+        Ok(server.LookupOutput(who(caller)))
+    }
+
+    fn sign(self, caller: authn.Caller, input: server.SignInput) -> Result[server.SignOutput, server.SignError] {
+        Ok(server.SignOutput(who(caller)))
+    }
+
+    fn who_am_i(self, caller: authn.Caller) -> Result[server.WhoAmIOutput, server.WhoAmIError] {
+        Ok(server.WhoAmIOutput(who(caller)))
+    }
+}
+
+/// The signing key of the example's JWTs. A real service reads its keys from its
+/// configuration.
+pub fn jwt_secret() -> List[u8] { sys.lit("an example secret of 32 bytes...") }
+
+/// The verifiers: HS256 JWTs from `https://issuer.example` for `vault`, and fixed tables for
+/// the other schemes.
+pub fn verifiers() -> server.Verifiers uses clock {
+    let mut v = jwt.validation(List[jwt.HS256])
+    v.issuer = Some(sys.lit("https://issuer.example"))
+    v.audience = Some(sys.lit("vault"))
+    let jwts = auth.jwt_verifier(v, jwt.keyset().add("k1", jwt.Secret(jwt_secret())))
+    let bearer: auth.BearerVerifier = |token: List[u8]| -> auth.Verdict {
+        // a token this service knows but lets do nothing here
+        if auth.secret_eq(token, sys.lit("read-only-token")) { return auth.Forbidden(sys.lit("write")) }
+        jwts(token)
+    }
+    let basic = auth.basic_table(List[(sys.lit("ann"), sys.lit("s3cret"))])
+    let keys = authn.api_key_table(List[(sys.lit("key-123"), sys.lit("robot"))])
+    let sigv4 = authn.sigv4_verifier(String.from("eu-west-1"), |id: List[u8]| -> Option[authn.SigV4Key] {
+        if bytes.eq(id, sys.lit("AKIDEXAMPLE")) { return Some(authn.SigV4Key(sys.lit("long-secret"), List.new(), sys.lit("signer"))) }
+        if bytes.eq(id, sys.lit("AKIDSESSION")) { return Some(authn.SigV4Key(sys.lit("short-secret"), sys.lit("tok-1"), sys.lit("session"))) }
+        None
+    })
+    server.Verifiers(bearer, basic, keys, sigv4)
+}

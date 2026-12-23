@@ -3,6 +3,16 @@
 eider-smithy's versions (semver). Before 1.0 the MAJOR.MINOR is the Eider toolchain's it goes
 with (`eider` in eider.toml), the PATCH its own.
 
+## Unreleased (0.10.1)
+
+- Generated servers and clients follow the model's authentication traits (`@auth`,
+  `@optionalAuth`, `@httpBearerAuth`, `@httpApiKeyAuth`, `@httpBasicAuth`, `aws.auth#sigv4`).
+  New runtime modules `smithy.authn` and `smithy.sigv4`; the package now depends on `crypto`;
+  `examples/vault` (eider-lang#287).
+- **Breaking** for a server whose model has these traits, which 0.10.0 ignored: `handler` takes
+  `Verifiers`, and each method takes an `authn.Caller`. Such a client gets a `credentials`
+  field. Models without them generate the same code as before.
+
 ## 0.10.0
 
 Needs Eider 0.10.3 or newer (`smithy.rules` uses `std.regex`).

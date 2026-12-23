@@ -52,6 +52,15 @@ for side in client server; do
     echo "FAIL smithy-gen $side (differs from examples/notes/$side.ei)"; fail=1
   fi
 done
+# the example with authentication (examples/vault)
+for side in client server; do
+  [ -x "$gen" ] || break
+  if "$gen" $side -o "$here/target/vault_$side.ei" examples/vault/model/vault.smithy && [ "$(cat "$here/target/vault_$side.ei"; echo .)" = "$(cat examples/vault/$side.ei; echo .)" ]; then
+    echo "ok   smithy-gen $side examples/vault/model/vault.smithy"
+  else
+    echo "FAIL smithy-gen $side (differs from examples/vault/$side.ei)"; fail=1
+  fi
+done
 if [ -n "$TSAN" ]; then
   T=$(mktemp -d)
   trap 'rm -rf "$T"' EXIT
