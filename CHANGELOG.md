@@ -22,8 +22,15 @@ Needs Eider 0.10.3 or newer (`smithy.rules` uses `std.regex`).
   not AWS's; `examples/notes` and `docs/servers.md` (#6).
   Smithy's server protocol tests run with `scripts/server-protocol.sh`; what does not pass
   is listed in `docs/servers.md`.
+- Generated clients and servers: optional lists and maps are `Option`; `@default` values are
+  filled in (servers) and start the constructors; `@sparse` collections hold `Option`s;
+  `@uniqueItems` is checked; `@requestCompression` requests are decompressed (the package now
+  depends on `compression`). Servers have `guarded` and `handler_for` to authenticate
+  requests; `handler` authenticates nobody. Smithy's `httpMalformedRequestTests` run too.
+- `smithy-gen` defines `smithy.framework#ValidationException` when a model names it without
+  bringing it.
 - `smithy-gen` (`tools/smithy-gen/`): the code generator as an Eider program, a port of
-  eider-aws's `scripts/codegen.py` that writes the same modules byte for byte for the 11
+  eider-aws's `scripts/codegen.py` that wrote the same modules byte for byte for the 11
   services eider-aws ships (`scripts/gen-check.sh`), from JSON AST or `.smithy` models (#3).
   `aws-protocol-tests --tests` writes eider-aws's protocol test programs too, so eider-aws no
   longer has a Python generator.

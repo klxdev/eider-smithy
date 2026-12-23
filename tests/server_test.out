@@ -1,0 +1,7 @@
+gzip: hello, hello, hello
+broken gzip refused: 400
+duplicates: yes
+no duplicates: no
+empty object: yes
+one member set: yes
+refusal: {"__type":"Unauthorized","message":"who are you"}

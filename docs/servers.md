@@ -26,10 +26,34 @@ named after the service, and `handler`:
 `h` runs under `http.server` or `http.service`, which give TLS, limits, logs, metrics and
 draining. Every connection calls the same value, so shared state needs a `std.sync` lock.
 
+An optional list or map is an `Option`, so an empty one and an absent one stay apart. A member
+with a `@default` is not optional: a request that leaves it out arrives with the default, and
+the generated constructors start from it. A list or map that the model marks `@sparse` holds
+`Option`s (the JSON protocols).
+
 A method may declare `net, io, clock, threads, fs` or less. It answers a modeled error with
 that error's variant (`GetNoteError_NoSuchNote(...)`), which goes out with the model's
-status. `..._Internal(message)` is a 500 whose message is not sent. Authentication is not
-generated: wrap the handler in your own.
+status. `..._Internal(message)` is a 500 whose message is not sent.
+
+### Authentication
+
+**Nothing is authenticated by default.** `handler` calls your method for anyone who can reach
+the port, whatever `@auth` or `@httpBearerAuth` the model has. Put the check in one of these,
+which see each request (headers included) before its input is read:
+
+    // a check in front of one service: None lets the request through
+    let h = server.guarded(store, |op: str, r: http.Request| -> Option[http.Response] {
+        if !authorized(r) { return Some(server.refuse(401, "Unauthorized", "a valid key is required")) }
+        None
+    })
+
+    // or make the service per request, so that its methods know who is calling
+    let h = server.handler_for(|op: str, r: http.Request| -> Result[Store, http.Response] { ... })
+
+`op` is the operation's name (`"PutNote"`). `refuse` is for an answer the model doesn't name; for
+a modeled error there is a function per error (`server.err_Forbidden(...)`).
+`examples/notes/tests/notes_test.ei` uses them. Checking a credential (compare secrets in
+constant time, verify a token) and TLS are the application's.
 
 ### What a request is checked for
 
@@ -37,42 +61,46 @@ generated: wrap the handler in your own.
 |---|---|
 | no operation matches | 404 `UnknownOperationException` |
 | wrong `Content-Type` / impossible `Accept` | 415 / 406 |
-| not JSON, a value of the wrong type, a union without exactly one member | 400 `SerializationException` |
-| `@required`, `@length`, `@range`, `@pattern`, enum values | 400 `ValidationException`, every failure in `fieldList` |
+| not JSON, a value of the wrong type, a union without exactly one member, a date-time with a UTC offset | 400 `SerializationException` |
+| `@required`, `@length`, `@range`, `@pattern`, `@uniqueItems`, enum values | 400 `ValidationException`, every failure in `fieldList` |
 
 ## Client
 
     let c = client.new("http://127.0.0.1:8080").unwrap()
     let out = client.get_note(c, client.new_get_note_input(String.from("a1")))
 
-One attempt per call, no signing. For AWS services use eider-aws.
+Optional lists and maps are `Option`s here too. One attempt per call, no signing. For AWS services use eider-aws.
+
+An operation with `@requestCompression` has its request's `Content-Encoding` undone, within
+`compression.limits()`; a body that can't be decoded is refused.
 
 ## Not generated yet
 
-`@default` values, `@uniqueItems`, event streams, streaming bodies, request compression,
-`@endpoint` host prefixes on the server, rpcv2Cbor and the XML protocols. A `@pattern` that
-`std.regex` can't compile is not enforced. A member of a list or map that is `null` in a
-`@sparse` one is dropped.
+Authentication, event streams, streaming bodies, `@endpoint` host prefixes on the server,
+rpcv2Cbor and the XML protocols. A `@pattern` that `std.regex` can't compile is not enforced.
 
 ## Smithy's protocol tests
 
-`sh scripts/server-protocol.sh` runs the server side of Smithy's `httpRequestTests` and
-`httpResponseTests` against generated servers. `tests/server-protocol/*.out` lists every
-case. Passing, failing, skipped: awsJson1_0 36/8/2, awsJson1_1 88/7/7, restJson1 197/12/15.
+`sh scripts/server-protocol.sh` runs, against generated servers, the server side of Smithy's
+`httpRequestTests` and `httpResponseTests`, and its `httpMalformedRequestTests`.
+`tests/server-protocol/*.out` lists every case. Passing, failing, skipped:
 
-The failures, by cause:
+| Suite | Pass | Fail | Skip |
+|---|---|---|---|
+| awsJson1_0 | 38 | 6 | 2 |
+| awsJson1_1 | 96 | 4 | 2 |
+| restJson1 | 744 | 4 | 6 |
+| restJson1 validation | 126 | 0 | 0 |
+
+The failures come from how the cases are written, not from a known difference in what the
+server does:
 
 | Cases | Cause |
 |---|---|
-| `*Defaults*` | `@default` values are not filled in, in requests or responses |
-| `RestJsonListsEmpty` | an optional list or map that is empty is left out of the body (the generated types can't tell it from an absent one) |
-| `RestJsonIgnoreQueryParamsInResponse` | an `@httpQuery` member of an output is left out of the body instead of written to it |
-| `RestJsonHttpEmptyPrefixHeadersResponseServer` | with an empty `@httpPrefixHeaders` prefix, a map entry is sent beside the header a member binds, not replaced by it |
-| `RestJsonHttpWithEmptyStructurePayload`, `...WithHeadersButNoPayload` | a `{}` body reads as a present, empty structure payload; the two cases want different things for it |
-| `AwsJson11*Error` | `__type` is the full shape id; these cases expect the short name |
-| `AwsJson10EndpointTrait*`, the awsJson `SDKApp*` and request `*Defaults*` cases | the request has no `X-Amz-Target`, so it can't be routed |
+| `AwsJson10EndpointTrait*`, the awsJson `SDKApp*` cases, `AwsJson10ServerPopulates*DefaultsWhenMissingInRequestBody` | the request has no `X-Amz-Target`, so it can't be routed |
 | `SDKApp*_restJson1` | written for clients: the case gives no compressed body to read |
-| `AwsJson11IntEnums`, `parses_the_request_id_from_the_response`, `RestJsonHttpPayloadWithUnsetUnion` | the response case expects a request header, a request id, or `Content-Length`, which the handler's response doesn't carry (the HTTP server adds `Content-Length`) |
+| `RestJsonOmitsEmptyListQueryValues` | written for clients: the query holds nothing, and the case wants empty lists where a server reads absent ones |
+| `AwsJson11IntEnums`, `parses_the_request_id_from_the_response` | the response case expects a request header or a request id |
+| `RestJsonHttpPayloadWithUnsetUnion` | expects `Content-Length`, which the HTTP server adds, not the handler |
 
-Skipped cases hold a NaN, which never equals itself, or a `null` in a list, map or member,
-which the generated types don't keep.
+The skipped cases hold a NaN, which never equals itself.
