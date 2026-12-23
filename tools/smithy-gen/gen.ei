@@ -618,7 +618,10 @@ fn collect_ops(g: Gen) -> List[String] {
         if is_event_stream(g, io_target(g, oid.copy(), "input")) { continue }
         if is_event_stream(g, io_target(g, oid.copy(), "output")) {
             let p = g.opts.proto.copy()
-            if g.opts.server || !(is(p.copy(), "RestJson1") || is(p, "RestXml")) { continue }
+            // restJson1 and restXml: read whole once it has ended. An AWS client of awsJson:
+            // read as it arrives (`live_events`), for streams that run until the caller stops.
+            let rest = is(p.copy(), "RestJson1") || is(p.copy(), "RestXml")
+            if g.opts.server || !(rest || (awsjson(p) && g.opts.aws_traits)) { continue }
         }
         out.push(oid)
     }
@@ -850,6 +853,21 @@ fn is_coll(g: Gen, sid: String) -> bool {
 }
 
 fn required(mem: model.Member) -> bool { has(mem.traits.copy(), "smithy.api#required") }
+
+fn awsjson(p: String) -> bool { is(p.copy(), "AwsJson1_0") || is(p, "AwsJson1_1") }
+
+/// Whether this module's event streams are read as they arrive (the `...Stream` types).
+pub fn live_events(g: Gen) -> bool { awsjson(g.opts.proto.copy()) && has_events(g) }
+
+/// The union of an operation's output event stream, when the operation is one that is read
+/// as it arrives.
+fn live_union(g: Gen, out: String) -> Option[String] {
+    if !awsjson(g.opts.proto.copy()) { return None }
+    for mem in members(g, out) {
+        if is_stream(g, mem.target.copy()) { return Some(mem.target.copy()) }
+    }
+    None
+}
 
 fn json_protocol(g: Gen) -> bool {
     let p = g.opts.proto.copy()
@@ -2440,7 +2458,13 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
         emit_doc(inout o, doc_line(trait_str(g, tr.copy(), "smithy.api#documentation")))
         let mut params = s("c: Client")
         if !inp.is_empty() { params.append(", input: {type_name(g, inp.copy())}") }
-        let ret = if out.is_empty() { s("()") } else { type_name(g, out.copy()) }
+        let live = if out.is_empty() { None } else { live_union(g, out.copy()) }
+        let stream_type = "{oname}Stream"
+        match live {
+            Some(u) => { emit_stream_type(g, inout o, fname.copy(), stream_type.copy(), type_name(g, u.copy())) }
+            None => {}
+        }
+        let ret = if live.is_some() { stream_type.copy() } else if out.is_empty() { s("()") } else { type_name(g, out.copy()) }
         ws(inout o, "pub fn {fname}({params}) -> Result[{ret}, client.Error] uses net, io, clock, threads, fs {{")
         ws(inout o, "    let mut req = client.request({ei_str(oname.copy())})")
         if !inp.is_empty() {
@@ -2606,6 +2630,14 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             }
         }
         emit_operation_params(g, inout o, tr.copy(), inp.copy())
+        if live.is_some() {
+            w(inout o, "    let stop = streaming.canceller()")
+            w(inout o, "    let opened = runtime.open(c.cfg, c.svc, req, stop)?")
+            ws(inout o, "    Ok({stream_type}(streaming.events(opened.body, c.svc.protocol, stop)))")
+            w(inout o, r#"}"#)
+            blank(inout o)
+            continue
+        }
         ws(inout o, "    let resp = {g.opts.invoke}?")
         if out.is_empty() {
             w(inout o, "    let _unused = resp.status")
@@ -3058,13 +3090,58 @@ fn emit_waiters(g: Gen, inout o: String) {
 
 /// The number of operations the module has a function for.
 /// Whether the client of an operation with an event stream can be generated: an output
-/// stream of an HTTP protocol, read whole once it has ended (eider-http has no streamed
-/// bodies), so not StartLiveTail, whose stream runs for as long as the session.
+/// stream of restJson1 or restXml, read whole once it has ended, or of an AWS awsJson
+/// client, read as it arrives.
 pub fn has_events(g: Gen) -> bool {
     for sid in g.shapes {
         if is_stream(g, sid.copy()) && g.outs.contains(sid.copy()) { return true }
     }
     false
+}
+
+/// `s` with four spaces less at the start of each line.
+fn dedent(s: String) -> String {
+    let src = s.bytes()
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < src.len() {
+        if (i == 0 || src[i - 1] == 10) && i + 4 <= src.len() && src[i] == 32 && src[i + 1] == 32 && src[i + 2] == 32 && src[i + 3] == 32 {
+            i += 4
+            continue
+        }
+        out.push(src[i])
+        i += 1
+    }
+    txt(out)
+}
+
+/// The type that holds a `...Stream` operation's response, `events` as it arrives.
+fn emit_stream_type(g: Gen, inout o: String, fname: String, ty: String, union: String) {
+    ws(inout o, "/// The events of `{fname}`, as they arrive (`aws.streaming`): call `next` until it returns")
+    w(inout o, "/// None, and `close` to stop before that. Each read waits at most the client's timeout.")
+    ws(inout o, "pub type {ty} = {{ events: streaming.Events }}")
+    blank(inout o)
+    ws(inout o, "impl {ty} {{")
+    w(inout o, "    /// The next event, waiting for it; None once the service has ended the stream.")
+    ws(inout o, "    fn next(inout self) -> Result[Option[{union}], client.Error] uses io, clock, threads {{")
+    w(inout o, "        self.next_by(time.never())")
+    w(inout o, r#"    }"#)
+    blank(inout o)
+    w(inout o, "    /// `next`, giving up at `dl` with an error `streaming.timed_out` knows; the stream stays open.")
+    ws(inout o, "    fn next_by(inout self, dl: time.Deadline) -> Result[Option[{union}], client.Error] uses io, clock, threads {{")
+    w(inout o, r#"        match self.events.next_by(dl)? {"#)
+    ws(inout o, "            Some(m) => Ok(Some(ev_{union}(m)?))")
+    w(inout o, "            None => Ok(None)")
+    w(inout o, r#"        }"#)
+    w(inout o, r#"    }"#)
+    blank(inout o)
+    w(inout o, "    /// The handle that ends this stream from another task (`next` then returns None).")
+    w(inout o, r#"    fn canceller(self) -> streaming.Cancel { self.events.canceller() }"#)
+    blank(inout o)
+    w(inout o, "    /// Stops reading and gives up the connection; safe to call twice, from the reading task.")
+    w(inout o, r#"    fn close(inout self) uses io, clock, threads { self.events.close() }"#)
+    w(inout o, r#"}"#)
+    blank(inout o)
 }
 
 /// `es_<union>`: the events of a response body, in order; an error or exception message
@@ -3075,6 +3152,12 @@ fn emit_events(g: Gen, inout o: String) {
         if !is_stream(g, sid.copy()) || !g.outs.contains(sid.copy()) { continue }
         let name = type_name(g, sid.copy())
         let proto = g.opts.proto.copy()
+        let one = awsjson(proto.copy())
+        if one {
+            // `aws.streaming` has dealt with error and exception messages
+            ws(inout o, "fn ev_{name}(m: eventstream.Message) -> Result[{name}, client.Error] {{")
+            w(inout o, r#"    let et = eventstream.header_text(m, ":event-type")"#)
+        } else {
         ws(inout o, "fn es_{name}(body: List[u8]) -> Result[List[{name}], client.Error] {{")
         w(inout o, r#"    let msgs = match eventstream.decode(body) {"#)
         w(inout o, "        Ok(x) => x")
@@ -3090,12 +3173,19 @@ fn emit_events(g: Gen, inout o: String) {
         ws(inout o, "            return Err(client.stream_error(client.{proto}, eventstream.header_text(m, \":exception-type\"), m.payload.copy()))")
         w(inout o, r#"        }"#)
         w(inout o, r#"        let et = eventstream.header_text(m, ":event-type")"#)
+        }
+        // the members' cases are written as they stand in the list's loop, then moved out
+        let mut cases = String.from("")
         for mem in members(g, sid.copy()) {
             if has(shape_traits(g, mem.target.copy()), "smithy.api#error") { continue }
             let en = ei_str(mem.name.copy())
-            ws(inout o, "        if et == String.from({en}) {{")
+            ws(inout cases, "        if et == String.from({en}) {{")
             if unit_variant(g, sid.copy(), mem.copy()) {
-                ws(inout o, "            out.push({name}_{mem.name})")
+                if one {
+                    ws(inout cases, "            return Ok({name}_{mem.name})")
+                } else {
+                    ws(inout cases, "            out.push({name}_{mem.name})")
+                }
             } else {
                 let t = mem.target.copy()
                 let ty = type_name(g, t.copy())
@@ -3113,17 +3203,17 @@ fn emit_events(g: Gen, inout o: String) {
                 }
                 if others {
                     let parse = if xmlp { "x_parse" } else { "j_parse" }
-                    ws(inout o, "            let d = match codec.{parse}(m.payload.copy()) {{")
-                    w(inout o, "                Ok(x) => x")
-                    w(inout o, "                Err(e) => return Err(client.Decode(e))")
-                    w(inout o, r#"            }"#)
+                    ws(inout cases, "            let d = match codec.{parse}(m.payload.copy()) {{")
+                    w(inout cases, "                Ok(x) => x")
+                    w(inout cases, "                Err(e) => return Err(client.Decode(e))")
+                    w(inout cases, r#"            }"#)
                     if xmlp {
-                        ws(inout o, "            let mut v = xd_{ty}(d, xml.root(d))")
+                        ws(inout cases, "            let mut v = xd_{ty}(d, xml.root(d))")
                     } else {
-                        ws(inout o, "            let mut v = jd_{ty}(d, d.root)")
+                        ws(inout cases, "            let mut v = jd_{ty}(d, d.root)")
                     }
                 } else {
-                    ws(inout o, "            let mut v = zero_{ty}()")
+                    ws(inout cases, "            let mut v = zero_{ty}()")
                 }
                 match payload {
                     Some(f) => {
@@ -3131,18 +3221,18 @@ fn emit_events(g: Gen, inout o: String) {
                         let x = if is(fk.copy(), "blob") { "m.payload.copy()" } else { "String.from_bytes(m.payload.copy()).unwrap_or(String.from(\"\"))" }
                         let val = if field_mode(g, t.copy(), f.copy()) == OPT { "Some({x})" } else { s(x) }
                         if is(fk.copy(), "blob") || is_str_enum(fk.copy()) {
-                            ws(inout o, "            v.{snake(f.name.copy())} = {val}")
+                            ws(inout cases, "            v.{snake(f.name.copy())} = {val}")
                         } else if is_aggr(fk.copy()) {
                             let parse = if xmlp { "x_parse" } else { "j_parse" }
                             let root = if xmlp { s("xml.root(pd)") } else { s("pd.root") }
                             let read = if xmlp { "xd" } else { "jd" }
-                            ws(inout o, "            let pd = match codec.{parse}(m.payload.copy()) {{")
-                            w(inout o, "                Ok(x) => x")
-                            w(inout o, "                Err(e) => return Err(client.Decode(e))")
-                            w(inout o, r#"            }"#)
+                            ws(inout cases, "            let pd = match codec.{parse}(m.payload.copy()) {{")
+                            w(inout cases, "                Ok(x) => x")
+                            w(inout cases, "                Err(e) => return Err(client.Decode(e))")
+                            w(inout cases, r#"            }"#)
                             let inner = "{read}_{type_name(g, f.target.copy())}(pd, {root})"
                             let iv = if field_mode(g, t.copy(), f.copy()) == OPT { "Some({inner})" } else { inner.copy() }
-                            ws(inout o, "            v.{snake(f.name.copy())} = {iv}")
+                            ws(inout cases, "            v.{snake(f.name.copy())} = {iv}")
                         }
                     }
                     None => {}
@@ -3152,16 +3242,28 @@ fn emit_events(g: Gen, inout o: String) {
                     let hn = ei_str(f.name.copy())
                     let val = if field_mode(g, t.copy(), f.copy()) == OPT { s("Some(x)") } else { s("x") }
                     if is_str_enum(fk.copy()) {
-                        ws(inout o, "            let x = eventstream.header_text(m, {hn})")
-                        ws(inout o, "            if !x.is_empty() {{ v.{snake(f.name.copy())} = {val} }}")
+                        ws(inout cases, "            let x = eventstream.header_text(m, {hn})")
+                        ws(inout cases, "            if !x.is_empty() {{ v.{snake(f.name.copy())} = {val} }}")
                     }
                 }
                 let held = if is_boxed(g, sid.copy(), mem.name.copy()) { "List[v]" } else { "v" }
-                ws(inout o, "            out.push({name}_{mem.name}({held}))")
+                if one {
+                    ws(inout cases, "            return Ok({name}_{mem.name}({held}))")
+                } else {
+                    ws(inout cases, "            out.push({name}_{mem.name}({held}))")
+                }
             }
-            w(inout o, "            continue")
-            w(inout o, r#"        }"#)
+            if !one { w(inout cases, "            continue") }
+            w(inout cases, r#"        }"#)
         }
+        if one {
+            o.append(dedent(cases))
+            ws(inout o, "    Ok({name}_Unknown(et))")
+            w(inout o, r#"}"#)
+            blank(inout o)
+            continue
+        }
+        o.append(cases)
         ws(inout o, "        if et != String.from(\"initial-response\") {{ out.push({name}_Unknown(et)) }}")
         w(inout o, r#"    }"#)
         w(inout o, "    Ok(out)")
