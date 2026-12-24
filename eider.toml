@@ -1,6 +1,6 @@
 [package]
 name = "smithy"
-version = "0.10.0"
+version = "0.10.1"
 # the 0.10 series from 0.10.3 on: smithy.rules matches region patterns with std.regex (new in
 # 0.10.2), and 0.10.3 is the first that reads a patch floor (README, "Using it")
 eider = ">=0.10.3, <0.11"
@@ -15,7 +15,7 @@ version = "0.10.0"
 # HTTP headers, the client pool and the server the generated code runs on
 [deps.http]
 git = "https://github.com/klxdev/eider-http.git"
-version = "0.10.0"
+version = "0.10.2"
 uses = ["clock", "fs", "io", "net", "threads"]
 
 # decoding compressed requests, for a server's @requestCompression operations (smithy.server)

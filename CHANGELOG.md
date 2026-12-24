@@ -3,8 +3,15 @@
 eider-smithy's versions (semver). Before 1.0 the MAJOR.MINOR is the Eider toolchain's it goes
 with (`eider` in eider.toml), the PATCH its own.
 
-## Unreleased (0.10.1)
+## 0.10.1
 
+Works with Eider 0.10.3 and newer; 0.10.6 is recommended.
+
+- **Breaking** for servers and clients generated from a model with authentication traits (listed
+  below), which 0.10.0 ignored: once generated again, a server's `handler` takes `Verifiers` and
+  each of its methods an `authn.Caller`, and a client has a `credentials` field. A model
+  without these traits needs no change to your code.
+- Needs eider-http 0.10.2, which fixes a hang in the HTTP/2 client.
 - `smithy-gen aws` also generates eider-aws's DynamoDB Streams module (`dynamodbstreams`).
 - `smithy-gen aws` with no service named generates every model in the api-models-aws checkout;
   a module is named after its model directory without dashes. All 459 generate.
@@ -29,9 +36,6 @@ with (`eider` in eider.toml), the PATCH its own.
   hosts the server answers to.
 - `smithy-gen` refuses a service or operation trait nothing defines, and warns when a server has
   no authentication.
-- **Breaking** for a server whose model has these traits, which 0.10.0 ignored: `handler` takes
-  `Verifiers`, and each method takes an `authn.Caller`. Such a client gets a `credentials`
-  field. Models without them generate the same code as before.
 
 ## 0.10.0
 
