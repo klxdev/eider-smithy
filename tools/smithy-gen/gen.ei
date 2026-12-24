@@ -895,13 +895,11 @@ fn open_member(g: Gen, out: String) -> Option[model.Member] {
     None
 }
 
-/// The `@streaming` blob an AWS client can also send as it is read (`<operation>_from`): an S3
-/// operation's, signed in chunks, or one whose payload need not be signed. (Elsewhere the
-/// signature needs the hash of the whole body first.)
+/// The `@streaming` blob an AWS client can also send as it is read (`<operation>_from`). S3 signs it in chunks; elsewhere
+/// a signature that covers the payload makes the runtime read it once before, for its hash.
 fn from_member(g: Gen, oid: String, inp: String) -> Option[model.Member] {
     let p = g.opts.proto.copy()
     if !g.opts.aws_traits || g.opts.server || inp.is_empty() || !(is(p.copy(), "RestJson1") || is(p, "RestXml")) { return None }
-    if !g.opts.bucket_in_host && !has(op_traits(g, oid), "aws.auth#unsignedPayload") { return None }
     for mem in members(g, inp) {
         if has(mem.traits.copy(), "smithy.api#httpPayload") && is(kind(g, mem.target.copy()), "blob") && has(shape_traits(g, mem.target.copy()), "smithy.api#streaming") { return Some(mem.copy()) }
     }
@@ -2594,14 +2592,11 @@ fn emit_input_fixes(g: Gen, inout o: String, inp: String) -> bool {
     copied
 }
 
-/// Headers a service needs that its model doesn't have: Glacier's API version and tree hash, and
+/// Headers a service needs that its model doesn't have: Glacier's API version, and
 /// API Gateway's `Accept` (without it the lists come in HAL, under other names than the model's).
-fn emit_service_headers(g: Gen, inout o: String, oname: String, inp: String) {
+fn emit_service_headers(g: Gen, inout o: String, inp: String) {
     if is(g.opts.sdk_id.copy(), "Glacier") {
         ws(inout o, "    req.header(\"x-amz-glacier-version\", sys.lit({ei_str(g.version.copy())}))")
-        if is(oname.copy(), "UploadArchive") || is(oname, "UploadMultipartPart") {
-            w(inout o, r#"    if input.checksum.is_none() { req.header("x-amz-sha256-tree-hash", tree_hash.hex(req.body).bytes()) }"#)
-        }
     } else if is(g.opts.sdk_id.copy(), "API Gateway") {
         let mut own = false
         if !inp.is_empty() {
@@ -2703,7 +2698,7 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             w(inout o, "    req.body = codec.form_body(f)")
         } else {
             emit_rest_input(g, inout o, oid.copy(), inp.copy())
-            emit_service_headers(g, inout o, oname.copy(), inp.copy())
+            emit_service_headers(g, inout o, inp.copy())
             if g.opts.aws_traits {
                 if has(tr.copy(), "aws.auth#unsignedPayload") { w(inout o, "    req.unsigned_payload = true") }
                 match model.trait_of(tr.copy(), "aws.protocols#httpChecksum") {
@@ -2871,8 +2866,11 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             }
             emit_doc(inout o, doc)
             ws(inout o, "pub fn {fname}({params}) -> Result[{ret}, client.Error] uses net, io, clock, threads, fs {{")
-            let mt = if summed && from.is_some() { "mut " } else { "" }
+            // Glacier's uploads; `{fname}_from` leaves it to the runtime, which reads the body for its hashes anyway
+            let tree = from.is_some() && is(g.opts.sdk_id.copy(), "Glacier")
+            let mt = if (summed && from.is_some()) || tree { "mut " } else { "" }
             ws(inout o, "    let {mt}req = rq_{fname}({arg})")
+            if tree { w(inout o, r#"    if input.checksum.is_none() { req.header("x-amz-sha256-tree-hash", tree_hash.hex(req.body).bytes()) }"#) }
             if summed && from.is_some() {
                 w(inout o, r#"    if !runtime.has_checksum(req) {"#)
                 w(inout o, "        req.header(\"x-amz-checksum-crc32\", codec.crc32_b64(req.body).bytes())")
