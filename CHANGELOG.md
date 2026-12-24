@@ -5,6 +5,11 @@ with (`eider` in eider.toml), the PATCH its own.
 
 ## Unreleased
 
+- `client.Request` has a `proof` (`client.Proof`): AWS credentials, none, a bearer token, or either. smithy-gen sets it for
+  AWS services from `@auth`, `@optionalAuth` and the service's schemes. **Breaking** for code that builds the record itself
+  rather than with `client.request`.
+- smithy-gen, AWS clients: S3 Control's account goes into the host once; Glacier's version header, account and tree
+  hash; API Gateway's `Accept`; Route 53's IDs without their path.
 - smithy-gen, AWS clients: operations with an event stream each way (restJson1), and output event
   streams over rpcv2Cbor. The functions return a `...Stream`, on eider-aws's `aws.streaming` and
   `client.duplex`.

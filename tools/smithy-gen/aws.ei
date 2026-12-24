@@ -207,7 +207,7 @@ pub fn generate(m: model.Model, tg: Target) -> Result[Module, String] {
     let is_s3 = sdk_id == s("S3")
     let is_sqs = sdk_id == s("SQS")
     let checked: List[String] = if is_sqs { List[s("SendMessage"), s("SendMessageBatch"), s("ReceiveMessage")] } else { List.new() }
-    let opts = gen.Options(proto.copy(), s("runtime.invoke(c.cfg, c.svc, req)"), true, is_s3, false, checked)
+    let opts = gen.Options(proto.copy(), s("runtime.invoke(c.cfg, c.svc, req)"), true, is_s3, false, checked, sdk_id.copy())
     let g = gen.new_gen(m, svc_id.copy(), opts)?
     let title = gen.trait_str(g, traits.copy(), "smithy.api#title").unwrap_or(sdk_id.copy())
     let n = gen.op_count(g)
@@ -237,6 +237,7 @@ pub fn generate(m: model.Model, tg: Target) -> Result[Module, String] {
     if gen.has_events(g) { o.push_str("import smithy.eventstream\n") }
     if gen.streams(g) { o.push_str("import aws.streaming\n") }
     if is_sqs { o.push_str("import aws.message_md5\n") }
+    if sdk_id == s("Glacier") { o.push_str("import aws.tree_hash\n") }
     o.push_str("\n")
     o.append("/// A {sdk_id} client: the shared configuration and the service's endpoint rules.\n")
     o.push_str(r"pub type Client = { cfg: runtime.Config, svc: runtime.Service }" "\n")
@@ -285,7 +286,7 @@ pub fn plain_client(m: model.Model, service: Option[String], head: List[String])
     if !(proto == s("RestJson1") || proto == s("AwsJson1_0") || proto == s("AwsJson1_1") || proto == s("RpcV2Cbor")) {
         return Err(s("plain clients are generated for restJson1, awsJson1_0/1_1 and rpcv2Cbor only"))
     }
-    let g = gen.new_gen(m, svc_id, gen.Options(proto.copy(), s("send(c, req)"), false, false, false, List.new()))?
+    let g = gen.new_gen(m, svc_id, gen.Options(proto.copy(), s("send(c, req)"), false, false, false, List.new(), s("")))?
     let mut o = String.from("")
     for l in head {
         o.append(l.copy())

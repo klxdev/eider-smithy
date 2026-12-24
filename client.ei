@@ -70,6 +70,15 @@ fn pre(a: str, m: String) -> String {
 
 fn int_text(n: i64) -> String { String.from_bytes(bytes.from_i64(n)).unwrap() }
 
+/// How a request proves who sends it, as the operation's `@auth`, `@optionalAuth` and the service's
+/// schemes say: with AWS credentials, not at all (sign-up and sign-in calls), with a bearer token,
+/// or with a bearer token when there is one and AWS credentials otherwise.
+pub type Proof =
+    | AwsSignature
+    | NoProof
+    | BearerToken
+    | TokenOrSignature
+
 /// A request as a protocol layer built it: the path and query to append to the endpoint
 /// (already encoded), headers, the body, and the operation's endpoint parameters.
 pub type Request = {
@@ -86,11 +95,12 @@ pub type Request = {
     host_prefix: String,
     /// Gzip the body (`@requestCompression`), when the client's settings allow it.
     compress: bool,
+    proof: Proof,
 }
 
 /// A request for `op`: `POST /` with nothing else.
 pub fn request(op: str) -> Request {
-    Request(String.from(op), String.from("POST"), String.from("/"), List.new(), List.new(), List.new(), List.new(), List.new(), false, String.from(""), false)
+    Request(String.from(op), String.from("POST"), String.from("/"), List.new(), List.new(), List.new(), List.new(), List.new(), false, String.from(""), false, AwsSignature)
 }
 
 impl Request {

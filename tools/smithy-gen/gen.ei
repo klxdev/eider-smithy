@@ -27,7 +27,7 @@ import smithy.model
 /// `server`: the module is a server's (`with_errors` sets it). `checked`: the awsJson operations
 /// whose output goes through a `check_<operation>(c, input, out)` before it is returned; the
 /// layer that names them writes those functions (aws.ei: SQS's message checksums).
-pub type Options = { proto: String, invoke: String, aws_traits: bool, bucket_in_host: bool, server: bool, checked: List[String] }
+pub type Options = { proto: String, invoke: String, aws_traits: bool, bucket_in_host: bool, server: bool, checked: List[String], sdk_id: String }
 
 pub type Gen = {
     m: model.Model,
@@ -2534,6 +2534,88 @@ fn emit_rest_output(g: Gen, inout o: String, out_sid: String, inout hl: List[(St
 
 fn op_traits(g: Gen, oid: String) -> List[model.Trait] { shape_traits(g, oid) }
 
+/// The line that sets a request's `proof`, empty for AWS credentials (its default). An operation's
+/// own `@auth` goes before the service's; `@optionalAuth` marks AWS's calls for users without credentials.
+fn proof_line(g: Gen, tr: List[model.Trait]) -> String {
+    let d = g.m.doc
+    let st = shape_traits(g, g.svc_id.copy())
+    let mut sig = has(st.copy(), "aws.auth#sigv4")
+    let mut bearer = has(st.copy(), "smithy.api#httpBearerAuth")
+    let own = model.trait_of(tr.copy(), "smithy.api#auth")
+    let listed = if own.is_some() { own } else { model.trait_of(st, "smithy.api#auth") }
+    match listed {
+        Some(l) => {
+            let mut has_sig = false
+            let mut has_bearer = false
+            for i in 0..json.len(d, l) {
+                let id = str_node(d, json.at(d, l, i).unwrap()).unwrap_or(s(""))
+                if is(id.copy(), "aws.auth#sigv4") || is(id.copy(), "aws.auth#sigv4a") { has_sig = true }
+                if is(id, "smithy.api#httpBearerAuth") { has_bearer = true }
+            }
+            sig = has_sig
+            bearer = has_bearer
+        }
+        None => {}
+    }
+    let emptied = own.is_some() && !sig && !bearer
+    if has(tr, "smithy.api#optionalAuth") || emptied { return s("    req.proof = client.NoProof") }
+    if bearer && sig { return s("    req.proof = client.TokenOrSignature") }
+    if bearer { return s("    req.proof = client.BearerToken") }
+    s("")
+}
+
+/// Input members AWS's SDKs change before sending: Route 53's IDs, which it returns with a path in front
+/// (`/hostedzone/Z...`), and Glacier's account, `-` (the caller's own) when empty. Returns whether `input` is
+/// now the function's own copy.
+fn emit_input_fixes(g: Gen, inout o: String, inp: String) -> bool {
+    let r53 = is(g.opts.sdk_id.copy(), "Route 53")
+    let glacier = is(g.opts.sdk_id.copy(), "Glacier")
+    if !r53 && !glacier { return false }
+    let mut copied = false
+    for mem in members(g, inp.copy()) {
+        let f = snake(mem.name.copy())
+        let t = local(mem.target.copy())
+        let id = r53 && (is(t.copy(), "ResourceId") || is(t, "ChangeId"))
+        let account = glacier && is(mem.name.copy(), "accountId")
+        if !id && !account { continue }
+        if !copied { w(inout o, "    let mut input = input.copy()") }
+        copied = true
+        if account {
+            ws(inout o, "    if input.{f}.is_empty() {{ input.{f} = String.from(\"-\") }}")
+        } else if field_mode(g, inp.copy(), mem) == OPT {
+            ws(inout o, "    match input.{f}.copy() {{")
+            ws(inout o, "        Some(x) => {{ input.{f} = Some(runtime.short_id(x)) }}")
+            w(inout o, r#"        None => {}"#)
+            w(inout o, r#"    }"#)
+        } else {
+            ws(inout o, "    input.{f} = runtime.short_id(input.{f}.copy())")
+        }
+    }
+    copied
+}
+
+/// Headers a service needs that its model doesn't have: Glacier's API version and tree hash, and
+/// API Gateway's `Accept` (without it the lists come in HAL, under other names than the model's).
+fn emit_service_headers(g: Gen, inout o: String, oname: String, inp: String) {
+    if is(g.opts.sdk_id.copy(), "Glacier") {
+        ws(inout o, "    req.header(\"x-amz-glacier-version\", sys.lit({ei_str(g.version.copy())}))")
+        if is(oname.copy(), "UploadArchive") || is(oname, "UploadMultipartPart") {
+            w(inout o, r#"    if input.checksum.is_none() { req.header("x-amz-sha256-tree-hash", tree_hash.hex(req.body).bytes()) }"#)
+        }
+    } else if is(g.opts.sdk_id.copy(), "API Gateway") {
+        let mut own = false
+        if !inp.is_empty() {
+            for mem in members(g, inp) {
+                match trait_str(g, mem.traits.copy(), "smithy.api#httpHeader") {
+                    Some(h) => { if is(txt(lower(h.bytes())), "accept") { own = true } }
+                    None => {}
+                }
+            }
+        }
+        if !own { w(inout o, "    req.header(\"Accept\", sys.lit(\"application/json\"))") }
+    }
+}
+
 fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
     let d = g.m.doc
     let proto = g.opts.proto.copy()
@@ -2571,11 +2653,16 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             ws(inout o, "pub fn {fname}({params}) -> Result[{ret}, client.Error] uses net, io, clock, threads, fs {{")
         }
         ws(inout o, "    let mut req = client.request({ei_str(oname.copy())})")
+        if g.opts.aws_traits {
+            let pl = proof_line(g, tr.copy())
+            if !pl.is_empty() { ws(inout o, pl) }
+        }
+        let copied = if inp.is_empty() { false } else { emit_input_fixes(g, inout o, inp.copy()) }
         if !inp.is_empty() {
             for mem in members(g, inp.copy()) {
                 if has(mem.traits.copy(), "smithy.api#idempotencyToken") && field_mode(g, inp.copy(), mem.copy()) == OPT {
                     let f = snake(mem.name.copy())
-                    w(inout o, "    let mut input = input.copy()")
+                    if !copied { w(inout o, "    let mut input = input.copy()") }
                     ws(inout o, "    if input.{f}.is_none() {{ input.{f} = Some(client.token()) }}")
                     break
                 }
@@ -2616,6 +2703,7 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             w(inout o, "    req.body = codec.form_body(f)")
         } else {
             emit_rest_input(g, inout o, oid.copy(), inp.copy())
+            emit_service_headers(g, inout o, oname.copy(), inp.copy())
             if g.opts.aws_traits {
                 if has(tr.copy(), "aws.auth#unsignedPayload") { w(inout o, "    req.unsigned_payload = true") }
                 match model.trait_of(tr.copy(), "aws.protocols#httpChecksum") {
@@ -2663,10 +2751,12 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             }
             None => {}
         }
-        let hp = match model.trait_of(tr.copy(), "smithy.api#endpoint") {
+        let mut hp = match model.trait_of(tr.copy(), "smithy.api#endpoint") {
             Some(e) => field_str(d, e, "hostPrefix").unwrap_or(String.from(""))
             None => s("")
         }
+        // S3 Control's endpoint rules put the account in the host themselves
+        if is(g.opts.sdk_id.copy(), "S3 Control") { hp = s("") }
         if !hp.is_empty() {
             let mems = if inp.is_empty() { List.new() } else { members(g, inp.copy()) }
             w(inout o, "    let mut hp = String.from(\"\")")

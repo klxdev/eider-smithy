@@ -1025,7 +1025,7 @@ pub fn generate(m: model.Model, service: Option[String], head: List[String], aut
         e.append(svc_id)
         return Err(e)
     }
-    let g0 = gen.new_gen(m, svc_id.copy(), gen.Options(pr, s(""), false, false, false, List.new()))?
+    let g0 = gen.new_gen(m, svc_id.copy(), gen.Options(pr, s(""), false, false, false, List.new(), s("")))?
     let common = errors_of(g0, svc_id.copy())
     let mut all: List[String] = List.new()
     for e in common { if !contains(all.copy(), e.copy()) { all.push(e.copy()) } }
