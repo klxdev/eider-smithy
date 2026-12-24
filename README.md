@@ -106,3 +106,9 @@ sh scripts/build.sh     # fetch the dependencies, check every module, build targ
 sh scripts/test.sh      # build, then run tests/*.ei against their .out files, and smithy-gen's fixtures
 sh scripts/gen-check.sh # smithy-gen's output against eider-aws's generated modules
 ```
+
+## Licence
+
+Copyright 2026 klxdev. Licensed under the [Apache License, Version 2.0](LICENSE).
+Material from other projects, such as test data and code generated from their definitions,
+stays under its own licence.
