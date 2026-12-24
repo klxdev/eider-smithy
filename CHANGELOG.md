@@ -3,7 +3,9 @@
 eider-smithy's versions (semver). Before 1.0 the MAJOR.MINOR is the Eider toolchain's it goes
 with (`eider` in eider.toml), the PATCH its own.
 
-## Unreleased
+## 0.10.2
+
+Works with Eider 0.10.3 and newer; 0.10.6 is recommended.
 
 - `client.Request` has a `proof` (`client.Proof`): AWS credentials, none, a bearer token, or either. smithy-gen sets it for
   AWS services from `@auth`, `@optionalAuth` and the service's schemes. **Breaking** for code that builds the record itself

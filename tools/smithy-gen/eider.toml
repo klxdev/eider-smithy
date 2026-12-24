@@ -1,6 +1,6 @@
 [package]
 name = "smithy_gen"
-version = "0.10.1"
+version = "0.10.2"
 eider = ">=0.10.3, <0.11"
 main = "main.ei"
 description = "smithy-gen: Eider client modules from Smithy models (eider-smithy's code generator)"

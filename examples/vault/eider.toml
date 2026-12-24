@@ -1,6 +1,6 @@
 [package]
 name = "vault"
-version = "0.10.1"
+version = "0.10.2"
 eider = ">=0.10.3, <0.11"
 description = "Example: a service with authentication from its model (docs/servers.md)"
 

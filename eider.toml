@@ -1,6 +1,6 @@
 [package]
 name = "smithy"
-version = "0.10.1"
+version = "0.10.2"
 # the 0.10 series from 0.10.3 on: smithy.rules matches region patterns with std.regex (new in
 # 0.10.2), and 0.10.3 is the first that reads a patch floor (README, "Using it")
 eider = ">=0.10.3, <0.11"
