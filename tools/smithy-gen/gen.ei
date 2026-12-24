@@ -1,7 +1,7 @@
 //! smithy_gen.gen: Eider client code from a Smithy model (the protocol-independent core).
 //!
-//! `new_gen(m, opts)` finds the model's service and its operations (event-stream ones left
-//! out), the shapes they reach, their Eider type names and the member edges that must be
+//! `new_gen(m, opts)` finds the model's service and its operations (those whose event
+//! streams the protocol or side has no code for left out), the shapes they reach, their Eider type names and the member edges that must be
 //! boxed to break a cycle. `body(g, inout out)` writes, for those shapes, the types and their
 //! constructors, the serializers and deserializers of `opts.proto`, a function per operation,
 //! `<op>_pages` for paginated ones and `wait_<name>` for waiters. What goes before and after
@@ -620,13 +620,19 @@ fn collect_ops(g: Gen) -> List[String] {
     let sorted = sort.sort_by(ops, |a: String, b: String| -> Ordering local(a).compare(local(b)))
     let mut out: List[String] = List.new()
     for oid in sorted {
-        if is_event_stream(g, io_target(g, oid.copy(), "input")) { continue }
+        if is_event_stream(g, io_target(g, oid.copy(), "input")) {
+            // a stream each way at once (`emit_two_way`): an AWS client of restJson1, the only
+            // protocol whose services have one
+            if g.opts.server || !g.opts.aws_traits || !is(g.opts.proto.copy(), "RestJson1") || !is_event_stream(g, io_target(g, oid.copy(), "output")) { continue }
+            out.push(oid)
+            continue
+        }
         if is_event_stream(g, io_target(g, oid.copy(), "output")) {
             let p = g.opts.proto.copy()
-            // restJson1 and restXml: read whole once it has ended. An AWS client of awsJson:
-            // read as it arrives (`live_events`), for streams that run until the caller stops.
+            // restJson1 and restXml: read whole once it has ended. An AWS client of awsJson or
+            // rpcv2Cbor: read as it arrives (`live_events`), for streams that run until the caller stops.
             let rest = is(p.copy(), "RestJson1") || is(p.copy(), "RestXml")
-            if g.opts.server || !(rest || (awsjson(p) && g.opts.aws_traits)) { continue }
+            if g.opts.server || !(rest || (rpc_events(p) && g.opts.aws_traits)) { continue }
         }
         out.push(oid)
     }
@@ -861,8 +867,20 @@ fn required(mem: model.Member) -> bool { has(mem.traits.copy(), "smithy.api#requ
 
 fn awsjson(p: String) -> bool { is(p.copy(), "AwsJson1_0") || is(p, "AwsJson1_1") }
 
+/// The protocols whose event streams have no HTTP binding: the whole response is the stream.
+fn rpc_events(p: String) -> bool { awsjson(p.copy()) || is(p, "RpcV2Cbor") }
+
 /// Whether this module's event streams are read as they arrive (the `...Stream` types).
-pub fn live_events(g: Gen) -> bool { awsjson(g.opts.proto.copy()) && has_events(g) }
+pub fn live_events(g: Gen) -> bool { rpc_events(g.opts.proto.copy()) && has_events(g) }
+
+/// The member holding the event stream an operation sends, when it has one.
+fn sent_stream(g: Gen, inp: String) -> Option[model.Member] {
+    if inp.is_empty() { return None }
+    for mem in members(g, inp) {
+        if is_stream(g, mem.target.copy()) { return Some(mem.copy()) }
+    }
+    None
+}
 
 /// The payload member of a REST operation's output that can also be read as it arrives (an AWS
 /// client's `open_<operation>`): an event stream's union, or a `@streaming` blob.
@@ -917,7 +935,7 @@ fn stream_name(g: Gen, oname: String) -> String {
 /// The union of an operation's output event stream, when the operation is one that is read
 /// as it arrives.
 fn live_union(g: Gen, out: String) -> Option[String] {
-    if !awsjson(g.opts.proto.copy()) { return None }
+    if !rpc_events(g.opts.proto.copy()) { return None }
     for mem in members(g, out) {
         if is_stream(g, mem.target.copy()) { return Some(mem.target.copy()) }
     }
@@ -939,8 +957,7 @@ pub fn new_writer(g: Gen) -> String { if cbor(g) { s("cbor.writer()") } else { s
 
 fn ec2(g: Gen) -> bool { is(g.opts.proto.copy(), "Ec2Query") }
 
-/// An event stream's union (a client's output): the member holding it is the `List` of the
-/// events.
+/// An event stream's union (a client's): the member holding it is the `List` of the events.
 pub fn is_stream(g: Gen, sid: String) -> bool {
     !g.opts.server && is(kind(g, sid.copy()), "union") && has(shape_traits(g, sid), "smithy.api#streaming")
 }
@@ -2288,6 +2305,10 @@ fn emit_rest_input(g: Gen, inout o: String, oid: String, inp: String) {
     }
     match payload {
         Some(mem) => {
+            if is_stream(g, mem.target.copy()) {
+                w(inout o, "    req.header(\"Content-Type\", sys.lit(\"application/vnd.amazon.eventstream\"))")
+                return
+            }
             let fld = "input.{snake(mem.name.copy())}"
             let mode = field_mode(g, inp.copy(), mem.copy())
             let t = mem.target.copy()
@@ -2526,6 +2547,7 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
         let doc = doc_line(trait_str(g, tr.copy(), "smithy.api#documentation"))
         let opens = open_member(g, out.copy())
         let from = from_member(g, oid.copy(), inp.copy())
+        let sends = sent_stream(g, inp.copy())
         let split = opens.is_some() || from.is_some()
         if !split { emit_doc(inout o, doc.copy()) }
         let mut params = s("c: Client")
@@ -2533,7 +2555,10 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
         let live = if out.is_empty() { None } else { live_union(g, out.copy()) }
         let stream_type = stream_name(g, oname.copy())
         match live {
-            Some(u) => { emit_stream_type(g, inout o, fname.copy(), stream_type.copy(), type_name(g, u.copy()), None) }
+            Some(u) => {
+                emit_stream_type(g, inout o, fname.copy(), stream_type.copy(), type_name(g, u.copy()), None)
+                if members(g, out.copy()).len() > 1 { emit_initial(g, inout o, stream_type.copy(), out.copy()) }
+            }
             None => {}
         }
         let ret = if live.is_some() { stream_type.copy() } else if out.is_empty() { s("()") } else { type_name(g, out.copy()) }
@@ -2574,7 +2599,8 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             let path = "/service/{local(g.svc_id.copy())}/operation/{oname}"
             ws(inout o, "    req.path = String.from({ei_str(path)})")
             w(inout o, "    req.header(\"smithy-protocol\", sys.lit(\"rpc-v2-cbor\"))")
-            w(inout o, "    req.header(\"Accept\", sys.lit(\"application/cbor\"))")
+            let accept = if live.is_some() { "application/vnd.amazon.eventstream" } else { "application/cbor" }
+            ws(inout o, "    req.header(\"Accept\", sys.lit(\"{accept}\"))")
             if !inp.is_empty() {
                 w(inout o, "    req.header(\"Content-Type\", sys.lit(\"application/cbor\"))")
                 w(inout o, "    let mut w = cbor.writer()")
@@ -2723,6 +2749,13 @@ fn emit_ops(g: Gen, inout o: String, inout hl: List[(String, String)]) {
             w(inout o, r#"}"#)
             blank(inout o)
             let arg = if inp.is_empty() { "" } else { "input" }
+            match sends {
+                Some(mem) => {
+                    emit_two_way(g, inout o, mem, opens.unwrap(), doc, fname, stream_type, inp, out, inout hl)
+                    continue
+                }
+                None => {}
+            }
             match opens {
                 Some(mem) => emit_open(g, inout o, mem, params.copy(), "    let req = rq_{fname}({arg})", fname.copy(), stream_type.copy(), out.copy(), inout hl)
                 None => {}
@@ -3267,7 +3300,7 @@ fn emit_waiters(g: Gen, inout o: String) {
 /// arrives.
 pub fn has_events(g: Gen) -> bool {
     for sid in g.shapes {
-        if is_stream(g, sid.copy()) && g.outs.contains(sid.copy()) { return true }
+        if is_stream(g, sid.copy()) { return true }
     }
     false
 }
@@ -3308,6 +3341,39 @@ fn emit_stream_type(g: Gen, inout o: String, fname: String, ty: String, union: S
     blank(inout o)
 }
 
+/// `output` of an RPC protocol's `...Stream`: the output's members besides the stream, which come in its
+/// first message.
+fn emit_initial(g: Gen, inout o: String, ty: String, out: String) {
+    let tout = type_name(g, out.copy())
+    let mut f = String.from("")
+    for mem in members(g, out.copy()) {
+        if is_stream(g, mem.target.copy()) { f = snake(mem.name.copy()) }
+    }
+    ws(inout o, "impl {ty} {{")
+    ws(inout o, "    /// The output's other members (its `{f}` is empty), which come before the first event.")
+    ws(inout o, "    fn output(inout self) -> Result[{tout}, client.Error] uses io, clock, threads {{")
+    w(inout o, r#"        let first = match self.events.initial_response()? {"#)
+    w(inout o, "            Some(x) => x")
+    ws(inout o, "            None => return Ok(zero_{tout}())")
+    w(inout o, r#"        }"#)
+    let mut body = "first"
+    if cbor(g) {
+        w(inout o, r#"        let body = match codec.cbor_to_json(first) {"#)
+        w(inout o, "            Ok(x) => x")
+        w(inout o, "            Err(e) => return Err(client.Decode(e))")
+        w(inout o, r#"        }"#)
+        body = "body"
+    }
+    ws(inout o, "        let d = match codec.j_parse({body}) {{")
+    w(inout o, "            Ok(x) => x")
+    w(inout o, "            Err(e) => return Err(client.Decode(e))")
+    w(inout o, r#"        }"#)
+    ws(inout o, "        Ok(jd_{tout}(d, d.root))")
+    w(inout o, r#"    }"#)
+    w(inout o, r#"}"#)
+    blank(inout o)
+}
+
 /// `ev_<union>`: the event a message carries. `es_<union>` (REST): the events of a whole response
 /// body, in order; an error or exception message ends the call with it.
 fn emit_events(g: Gen, inout o: String) {
@@ -3316,7 +3382,7 @@ fn emit_events(g: Gen, inout o: String) {
         if !is_stream(g, sid.copy()) || !g.outs.contains(sid.copy()) { continue }
         let name = type_name(g, sid.copy())
         let proto = g.opts.proto.copy()
-        if !awsjson(proto.copy()) {
+        if !rpc_events(proto.copy()) {
             ws(inout o, "fn es_{name}(body: List[u8]) -> Result[List[{name}], client.Error] {{")
             w(inout o, r#"    let msgs = match eventstream.decode(body) {"#)
             w(inout o, "        Ok(x) => x")
@@ -3364,7 +3430,8 @@ fn emit_events(g: Gen, inout o: String) {
                 }
                 if others {
                     let parse = if xmlp { "x_parse" } else { "j_parse" }
-                    ws(inout o, "        let d = match codec.{parse}(m.payload.copy()) {{")
+                    let bytes_of = event_bytes(g, inout o)
+                    ws(inout o, "        let d = match codec.{parse}({bytes_of}) {{")
                     w(inout o, "            Ok(x) => x")
                     w(inout o, "            Err(e) => return Err(client.Decode(e))")
                     w(inout o, r#"        }"#)
@@ -3387,7 +3454,8 @@ fn emit_events(g: Gen, inout o: String) {
                             let parse = if xmlp { "x_parse" } else { "j_parse" }
                             let root = if xmlp { s("xml.root(pd)") } else { s("pd.root") }
                             let read = if xmlp { "xd" } else { "jd" }
-                            ws(inout o, "        let pd = match codec.{parse}(m.payload.copy()) {{")
+                            let bytes_of = event_bytes(g, inout o)
+                            ws(inout o, "        let pd = match codec.{parse}({bytes_of}) {{")
                             w(inout o, "            Ok(x) => x")
                             w(inout o, "            Err(e) => return Err(client.Decode(e))")
                             w(inout o, r#"        }"#)
@@ -3401,10 +3469,11 @@ fn emit_events(g: Gen, inout o: String) {
                 for f in headers {
                     let fk = kind(g, f.target.copy())
                     let hn = ei_str(f.name.copy())
-                    let val = if field_mode(g, t.copy(), f.copy()) == OPT { s("Some(x)") } else { s("x") }
+                    let hv = "h_{snake(f.name.copy())}"
+                    let val = if field_mode(g, t.copy(), f.copy()) == OPT { "Some({hv})" } else { hv.copy() }
                     if is_str_enum(fk.copy()) {
-                        ws(inout o, "        let x = eventstream.header_text(m, {hn})")
-                        ws(inout o, "        if !x.is_empty() {{ v.{snake(f.name.copy())} = {val} }}")
+                        ws(inout o, "        let {hv} = eventstream.header_text(m, {hn})")
+                        ws(inout o, "        if !{hv}.is_empty() {{ v.{snake(f.name.copy())} = {val} }}")
                     }
                 }
                 let held = if is_boxed(g, sid.copy(), mem.name.copy()) { "List[v]" } else { "v" }
@@ -3416,6 +3485,194 @@ fn emit_events(g: Gen, inout o: String) {
         w(inout o, r#"}"#)
         blank(inout o)
     }
+}
+
+/// The expression for an event's payload as the parser takes it (rpcv2Cbor's is turned into JSON first).
+fn event_bytes(g: Gen, inout o: String) -> String {
+    if !cbor(g) { return s("m.payload.copy()") }
+    w(inout o, r#"        let body = match codec.cbor_to_json(m.payload.copy()) {"#)
+    w(inout o, "            Ok(x) => x")
+    w(inout o, "            Err(e) => return Err(client.Decode(e))")
+    w(inout o, r#"        }"#)
+    s("body")
+}
+
+/// `en_<union>`: an event as the message that carries it, for the streams an operation sends.
+fn emit_sent_events(g: Gen, inout o: String) {
+    for sid in g.shapes {
+        if !is_stream(g, sid.copy()) || !g.ins.contains(sid.copy()) { continue }
+        let name = type_name(g, sid.copy())
+        ws(inout o, "fn en_{name}(e: {name}) -> Result[eventstream.Message, client.Error] {{")
+        w(inout o, "    let mut hs = List[eventstream.string_header(\":message-type\", sys.lit(\"event\"))]")
+        w(inout o, "    let mut body: List[u8] = List.new()")
+        w(inout o, r#"    match e {"#)
+        for mem in members(g, sid.copy()) {
+            let t = mem.target.copy()
+            let unit = unit_variant(g, sid.copy(), mem.copy())
+            let boxed = is_boxed(g, sid.copy(), mem.name.copy())
+            let held = if unit { "" } else if boxed { "(vs)" } else { "(v)" }
+            ws(inout o, "        {name}_{mem.name}{held} => {{")
+            if boxed { w(inout o, "            let v = vs[0].copy()") }
+            ws(inout o, "            hs.push(eventstream.string_header(\":event-type\", sys.lit({ei_str(mem.name.copy())})))")
+            let mut payload: Option[model.Member] = None
+            let mut others = false
+            if !is(t.copy(), "smithy.api#Unit") {
+                for f in members(g, t.copy()) {
+                    if has(f.traits.copy(), "smithy.api#eventPayload") {
+                        payload = Some(f.copy())
+                    } else if has(f.traits.copy(), "smithy.api#eventHeader") {
+                        let fld = "v.{snake(f.name.copy())}"
+                        let hn = ei_str(f.name.copy())
+                        // strings are the only headers the models have
+                        if !is_str_enum(kind(g, f.target.copy())) { continue }
+                        if field_mode(g, t.copy(), f.copy()) == OPT {
+                            ws(inout o, "            match {fld} {{")
+                            ws(inout o, "                Some(x) => hs.push(eventstream.string_header({hn}, x.bytes()))")
+                            w(inout o, r#"                None => {}"#)
+                            w(inout o, r#"            }"#)
+                        } else {
+                            ws(inout o, "            hs.push(eventstream.string_header({hn}, {fld}.bytes()))")
+                        }
+                    } else {
+                        others = true
+                    }
+                }
+            }
+            let mut ct = "application/json"
+            match payload {
+                Some(f) => {
+                    let fk = kind(g, f.target.copy())
+                    let opt = field_mode(g, t.copy(), f.copy()) == OPT
+                    let fld = "v.{snake(f.name.copy())}"
+                    if is(fk.copy(), "blob") || is_str_enum(fk.copy()) {
+                        let blob = is(fk.copy(), "blob")
+                        ct = if blob { "application/octet-stream" } else { "text/plain" }
+                        let get = if blob { "copy" } else { "bytes" }
+                        if opt {
+                            ws(inout o, "            match {fld} {{")
+                            ws(inout o, "                Some(x) => {{ body = x.{get}() }}")
+                            w(inout o, r#"                None => {}"#)
+                            w(inout o, r#"            }"#)
+                        } else {
+                            ws(inout o, "            body = {fld}.{get}()")
+                        }
+                    } else if is_aggr(fk.copy()) {
+                        w(inout o, "            let mut w = json.writer()")
+                        if opt {
+                            ws(inout o, "            match {fld} {{")
+                            ws(inout o, "                Some(x) => js_{type_name(g, f.target.copy())}(inout w, x)")
+                            w(inout o, r#"                None => {"#)
+                            w(inout o, "                    w.begin_object()")
+                            w(inout o, "                    w.end_object()")
+                            w(inout o, r#"                }"#)
+                            w(inout o, r#"            }"#)
+                        } else {
+                            ws(inout o, "            js_{type_name(g, f.target.copy())}(inout w, {fld})")
+                        }
+                        w(inout o, "            body = w.out")
+                    }
+                }
+                None => {
+                    if others {
+                        w(inout o, "            let mut w = json.writer()")
+                        ws(inout o, "            js_{type_name(g, t.copy())}(inout w, v)")
+                        w(inout o, "            body = w.out")
+                    } else {
+                        w(inout o, r#"            body = sys.lit("{{}}")"#)
+                    }
+                }
+            }
+            ws(inout o, "            hs.push(eventstream.string_header(\":content-type\", sys.lit(\"{ct}\")))")
+            w(inout o, r#"        }"#)
+        }
+        ws(inout o, "        {name}_Unknown(_) => return Err(client.Invalid(String.from(\"an event of an unknown kind can't be sent\")))")
+        w(inout o, r#"    }"#)
+        w(inout o, "    Ok(eventstream.Message(hs, body))")
+        w(inout o, r#"}"#)
+        blank(inout o)
+        ws(inout o, "/// Sends `{name}` events, from any task, one after the other. A copy sends on the same stream.")
+        ws(inout o, "pub type {name}Sender = {{ out: streaming.Sender }}")
+        blank(inout o)
+        ws(inout o, "impl {name}Sender {{")
+        w(inout o, "    /// Signs and sends one event, waiting at most the client's timeout for the service to take it.")
+        ws(inout o, "    fn send(self, e: {name}) -> Result[(), client.Error] uses io, clock, threads {{ self.out.send(en_{name}(e)?) }}")
+        blank(inout o)
+        w(inout o, "    /// Says that no more events come; the service then ends its side. Safe to call twice.")
+        w(inout o, r#"    fn finish(self) -> Result[(), client.Error] uses io, clock, threads { self.out.finish() }"#)
+        w(inout o, r#"}"#)
+        blank(inout o)
+    }
+}
+
+/// An operation with an event stream each way: `{fname}` opens it and returns the `...Stream` that
+/// sends and reads (`aws.streaming`'s `Duplex`).
+fn emit_two_way(g: Gen, inout o: String, sent: model.Member, got: model.Member, doc: Option[String], fname: String, ty: String, inp: String, out: String, inout hl: List[(String, String)]) {
+    let tin = type_name(g, inp.copy())
+    let tout = type_name(g, out.copy())
+    let us = type_name(g, sent.target.copy())
+    let ur = type_name(g, got.target.copy())
+    let sf = snake(sent.name.copy())
+    let gf = snake(got.name.copy())
+    ws(inout o, "/// An open `{fname}`: events go out through `sender` (or `send`) and come back from `next`, at the")
+    w(inout o, "/// same time if two tasks do it. Keep it for as long as either: dropping its last copy ends the connection.")
+    ws(inout o, "pub type {ty} = {{ sender: {us}Sender, two: streaming.Duplex }}")
+    blank(inout o)
+    ws(inout o, "impl {ty} {{")
+    w(inout o, "    /// Sends one event (`sender.send`).")
+    ws(inout o, "    fn send(self, e: {us}) -> Result[(), client.Error] uses io, clock, threads {{ self.sender.send(e) }}")
+    blank(inout o)
+    w(inout o, "    /// Says that no more events come (`sender.finish`); `next` then goes on until the service is done.")
+    w(inout o, r#"    fn finish(self) -> Result[(), client.Error] uses io, clock, threads { self.sender.finish() }"#)
+    blank(inout o)
+    w(inout o, "    /// The next event, waiting for it; None once the service has ended the stream. A refused")
+    w(inout o, "    /// request is an error here (or in `output`).")
+    ws(inout o, "    fn next(inout self) -> Result[Option[{ur}], client.Error] uses io, clock, threads {{")
+    w(inout o, "        self.next_by(time.never())")
+    w(inout o, r#"    }"#)
+    blank(inout o)
+    w(inout o, "    /// `next`, giving up at `dl` with an error `streaming.timed_out` knows; the stream stays open.")
+    ws(inout o, "    fn next_by(inout self, dl: time.Deadline) -> Result[Option[{ur}], client.Error] uses io, clock, threads {{")
+    w(inout o, r#"        match self.two.next_by(dl)? {"#)
+    ws(inout o, "            Some(m) => Ok(Some(ev_{ur}(m)?))")
+    w(inout o, "            None => Ok(None)")
+    w(inout o, r#"        }"#)
+    w(inout o, r#"    }"#)
+    blank(inout o)
+    ws(inout o, "    /// The output's other members (its `{gf}` is empty), waiting for the response's head. Some")
+    w(inout o, "    /// services send it only after the first event.")
+    ws(inout o, "    fn output(self) -> Result[{tout}, client.Error] uses io, clock, threads {{")
+    w(inout o, "        let resp = self.two.head()?")
+    let mut head = String.from("")
+    emit_rest_output(g, inout head, out, inout hl)
+    let mut from: usize = 0
+    let all = head.bytes()
+    while from < all.len() {
+        let end = bytes.find_byte(all, 10, from).unwrap_or(all.len())
+        o.push_str("    ")
+        o.append(txt(bytes.slice(all, from, end)))
+        o.push_str("\n")
+        from = end + 1
+    }
+    w(inout o, r#"    }"#)
+    blank(inout o)
+    w(inout o, "    /// The handle that ends this stream from another task (`next` then returns None).")
+    w(inout o, r#"    fn canceller(self) -> streaming.Cancel { self.two.canceller() }"#)
+    blank(inout o)
+    w(inout o, "    /// Gives up both directions and the connection; safe to call twice, from the reading task.")
+    w(inout o, r#"    fn close(inout self) uses io, clock, threads { self.two.close() }"#)
+    w(inout o, r#"}"#)
+    blank(inout o)
+    emit_doc(inout o, doc)
+    w(inout o, "///")
+    ws(inout o, "/// Opens the stream and sends the events `input.{sf}` holds, which may be none; `aws.streaming`'s")
+    w(inout o, "/// `Duplex` says how it behaves.")
+    ws(inout o, "pub fn {fname}(c: Client, input: {tin}) -> Result[{ty}, client.Error] uses net, io, clock, threads, fs {{")
+    ws(inout o, "    let two = runtime.duplex(c.cfg, c.svc, rq_{fname}(input))?")
+    ws(inout o, "    let st = {ty}({us}Sender(two.sender), two)")
+    ws(inout o, "    for e in input.{sf} {{ st.send(e)? }}")
+    w(inout o, "    Ok(st)")
+    w(inout o, r#"}"#)
+    blank(inout o)
 }
 
 /// Whether any operation asks for `@requestCompression`.
@@ -3447,5 +3704,6 @@ pub fn body(g: Gen, inout o: String) {
     emit_ops(g, inout o, inout hl)
     emit_header_lists(g, inout o, inout hl)
     emit_events(g, inout o)
+    emit_sent_events(g, inout o)
     emit_waiters(g, inout o)
 }

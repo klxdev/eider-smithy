@@ -3,6 +3,13 @@
 eider-smithy's versions (semver). Before 1.0 the MAJOR.MINOR is the Eider toolchain's it goes
 with (`eider` in eider.toml), the PATCH its own.
 
+## Unreleased
+
+- smithy-gen, AWS clients: operations with an event stream each way (restJson1), and output event
+  streams over rpcv2Cbor. The functions return a `...Stream`, on eider-aws's `aws.streaming` and
+  `client.duplex`.
+- smithy-gen: an event with more than one `@eventHeader` member no longer gives code that doesn't compile.
+
 ## 0.10.1
 
 Works with Eider 0.10.3 and newer; 0.10.6 is recommended.
